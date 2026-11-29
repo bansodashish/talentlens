@@ -45,6 +45,19 @@ test('screening names preserve legacy candidate links and deleted jobs stay dele
   };
   const previousKey = process.env.OPENAI_API_KEY;
   try {
+    db.prepare(`INSERT INTO screenings (id, batch_id, file_name, candidate_name, job_title, status, created_by, key_skills, raw_json, resume_text)
+      VALUES (20, 'numeric', 'resume 6.pdf', '6', 'Engineer', 'completed', 1, '[]', '{}', 'Jane Doe\nExperienced software engineer with technical skills.')`).run();
+    const numericDetail = await invoke(screen, 'get', '/screening/:id', { params: { id: 20 } });
+    assert.equal(numericDetail.body.screening.name, 'Jane Doe');
+    const numericHistory = await invoke(screen, 'get', '/candidates', { query: { q: 'Jane Doe' } });
+    assert.equal(numericHistory.body.candidates.find(candidate => candidate.id === 20).name, 'Jane Doe');
+    db.prepare("INSERT INTO candidates (id, name, created_by) VALUES (19, 'Unnamed candidate', 1)").run();
+    db.prepare("INSERT INTO screenings (id, batch_id, file_name, candidate_name, job_title, status, created_by, resume_text) VALUES (21, 'unknown', 'resume 6.pdf', 'Unnamed candidate', 'Engineer', 'completed', 1, ?)").run('Jane Doe\uFFFD unreadable');
+    const unknownDetail = await invoke(screen, 'get', '/screening/:id', { params: { id: 21 } });
+    assert.equal(unknownDetail.body.screening.name, '');
+    const unknownDecision = await invoke(screen, 'patch', '/screening/:id/decision', { params: { id: 21 }, body: { decision: 'shortlisted' } });
+    assert.equal(unknownDecision.body.createdCandidate, true);
+    assert.notEqual(unknownDecision.body.candidateId, 19);
     const detail = await invoke(screen, 'get', '/screening/:id', { params: { id: 1 } });
     assert.equal(detail.body.screening.name, 'Daniela Laura Coman');
     const history = await invoke(screen, 'get', '/candidates', { query: { q: 'Daniela Laura' } });
@@ -80,12 +93,15 @@ test('screening names preserve legacy candidate links and deleted jobs stay dele
     const ambiguousEmail = await invoke(screen, 'patch', '/screening/:id/decision', { params: { id: 11 }, body: { decision: 'shortlisted' } });
     assert.equal(ambiguousEmail.statusCode, 409);
     assert.equal(ambiguousEmail.body.candidates.length, 2);
+    const recoveredNameMatch = await invoke(screen, 'patch', '/screening/:id/decision', { params: { id: 20 }, body: { decision: 'shortlisted' } });
+    assert.equal(recoveredNameMatch.statusCode, 409);
+    assert.deepEqual(recoveredNameMatch.body.candidates.map(candidate => candidate.id), [11]);
 
     const upload = await invoke(screen, 'post', '/resume', { body: { job_id: 1, job_title: 'Engineer', job_description: 'Experienced engineer required' }, files: [{ path: '/nonexistent-test-upload', originalname: 'CV Jane-Doe.txt' }] });
     assert.equal(upload.statusCode, 202);
     assert.equal(db.prepare('SELECT candidate_name FROM screenings WHERE batch_id = ?').get(upload.body.batchId).candidate_name, 'Jane Doe');
     await invoke(jobs, 'delete', '/:id', { params: { id: 1 } });
-    releaseParse('Jane Doe is an experienced software engineer with excellent technical skills.');
+    releaseParse('Jane Doe\nExperienced software engineer with excellent technical skills.');
     await new Promise(resolve => setImmediate(resolve));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM jobs').get().count, 0);
@@ -97,8 +113,8 @@ test('screening names preserve legacy candidate links and deleted jobs stay dele
 
     db.prepare("INSERT INTO jobs (id, title, created_by) VALUES (2, 'Engineer', 1)").run();
     process.env.OPENAI_API_KEY = 'test-key';
-    for (const mode of ['local', 'openai']) {
-      const next = await invoke(screen, 'post', '/resume', { body: { job_id: 2, job_title: 'Engineer', job_description: 'Experienced engineer required', mode }, files: [{ path: '/nonexistent-test-upload', originalname: 'CV Jane-Doe.txt' }] });
+    for (const [mode, originalname] of [['local', 'CV Jane-Doe.txt'], ['local', 'resume 6.txt'], ['openai', 'CV Jane-Doe.txt'], ['openai', 'resume 6.txt']]) {
+      const next = await invoke(screen, 'post', '/resume', { body: { job_id: 2, job_title: 'Engineer', job_description: 'Experienced engineer required', mode }, files: [{ path: '/nonexistent-test-upload', originalname }] });
       let row;
       for (let attempt = 0; attempt < 50; attempt++) {
         await new Promise(resolve => setImmediate(resolve));

@@ -49,7 +49,7 @@ export function ResultCard({ c, onAddToPipeline, isAdded }) {
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-start gap-3 min-w-0">
           <div className="min-w-0">
-            <h3 className="font-semibold text-slate-800 truncate">{c.name || c.fileName}</h3>
+            <h3 className="font-semibold text-slate-800 truncate">{c.name || 'Name unavailable'}</h3>
             <p className="text-xs text-slate-400 mt-0.5 truncate">
               {c.email && <span>✉ {c.email}</span>}
               {c.phone && <span className="ml-2">📞 {c.phone}</span>}

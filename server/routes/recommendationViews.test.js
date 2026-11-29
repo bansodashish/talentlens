@@ -61,6 +61,11 @@ test('dashboard, jobs and candidate detail use saved requirement recommendations
     assert.equal(invoke(candidates, '/:id', { id: 2 }).latestScreening, null);
     db.prepare('UPDATE screenings SET candidate_id = 2 WHERE id = 5').run();
     assert.equal(invoke(candidates, '/:id', { id: 2 }).latestScreening.id, 5);
+    db.prepare("INSERT INTO screenings (id, created_by, status, job_title, batch_id, candidate_name, file_name, resume_text, overall_score, created_at) VALUES (6, 1, 'completed', 'Other', 'numeric', '6', 'resume 6.pdf', ?, 100, '2026-01-04')").run('Jane Doe\nExperienced software engineer with technical skills.');
+    const overview = invoke(dashboard, '/analytics');
+    assert.equal(overview.recentScreenings.find(row => row.batch_id === 'numeric').top_candidate, 'Jane Doe');
+    assert.equal(overview.topCandidates.find(row => row.id === 6 && row.kind === 'screening').name, 'Jane Doe');
+    assert.equal('resume_text' in overview.topCandidates.find(row => row.id === 6 && row.kind === 'screening'), false);
     assert.equal(db.prepare('SELECT recommendation FROM screenings WHERE id = 1').get().recommendation, 'Consider');
   } finally {
     db.close();
