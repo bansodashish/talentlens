@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
+const { recommendationForScreeningRow } = require('../services/screeningRecommendation');
+const { nameFromResumeFilename } = require('../utils/resumeName');
 
 router.use(authMiddleware);
 
@@ -79,10 +81,18 @@ router.get('/analytics', (req, res) => {
     WHERE created_by = ? AND created_at >= ?
   `).get(uid, monthStart).n;
 
-  const strongHireCount = db.prepare(`
-    SELECT COUNT(*) as n FROM screenings
-    WHERE created_by = ? AND recommendation = 'Strong Hire'
-  `).get(uid).n;
+  const screeningRecommendations = db.prepare(`
+    SELECT job_title, raw_json, recommendation, must_have_score, title_match_score, experience_score, resume_text, summary
+    FROM screenings WHERE created_by = ? AND status = 'completed'
+  `).all(uid).map(row => ({ ...row, effectiveRecommendation: recommendationForScreeningRow(row) }));
+  const strongHireCount = screeningRecommendations.filter(row => row.effectiveRecommendation === 'Strong Hire').length;
+  const strongMatchesByJob = new Map();
+  for (const row of screeningRecommendations) {
+    if (row.job_title && row.effectiveRecommendation === 'Strong Hire') {
+      const key = row.job_title.trim().toLowerCase();
+      strongMatchesByJob.set(key, (strongMatchesByJob.get(key) || 0) + 1);
+    }
+  }
 
   const emailFoundPct = totalThisMonth ? Math.round((emailFoundThisMonth / totalThisMonth) * 100) : 0;
 
@@ -123,7 +133,6 @@ router.get('/analytics', (req, res) => {
       j.updated_at,
       COALESCE(s.screened_candidates, 0) as screened_candidates,
       COALESCE(s.screening_batches, 0) as screening_batches,
-      COALESCE(s.strong_matches, 0) as strong_matches,
       s.last_screened_at,
       COALESCE(p.in_pipeline, 0) as in_pipeline
     FROM jobs j
@@ -132,7 +141,6 @@ router.get('/analytics', (req, res) => {
         lower(trim(job_title)) as title_key,
         COUNT(*) as screened_candidates,
         COUNT(DISTINCT batch_id) as screening_batches,
-        SUM(CASE WHEN recommendation = 'Strong Hire' THEN 1 ELSE 0 END) as strong_matches,
         MAX(created_at) as last_screened_at
       FROM screenings
       WHERE created_by = ?
@@ -167,7 +175,7 @@ router.get('/analytics', (req, res) => {
       status: j.status,
       screenedCandidates: j.screened_candidates || 0,
       screeningBatches: j.screening_batches || 0,
-      strongMatches: j.strong_matches || 0,
+      strongMatches: strongMatchesByJob.get(j.job_title.trim().toLowerCase()) || 0,
       inPipeline: j.in_pipeline || 0,
       lastScreenedAt: j.last_screened_at || null,
       source: 'jobs',
@@ -180,13 +188,11 @@ router.get('/analytics', (req, res) => {
     .slice(0, 10);
 
   // ── Recommendation breakdown ──────────────────────────────────────────────
-  const recRows = db.prepare(`
-    SELECT recommendation, COUNT(*) as count FROM screenings
-    WHERE created_by = ? AND recommendation IS NOT NULL
-    GROUP BY recommendation
-  `).all(uid);
-  const recMap = Object.fromEntries(recRows.map(r => [r.recommendation, r.count]));
-  const recommendations = ['Strong Hire', 'Consider', 'Reject'].map(label => ({
+  const recMap = {};
+  for (const row of screeningRecommendations) {
+    recMap[row.effectiveRecommendation] = (recMap[row.effectiveRecommendation] || 0) + 1;
+  }
+  const recommendations = ['Strong Hire', 'Consider', 'Reject', 'Review needed'].map(label => ({
     label, count: recMap[label] || 0,
   }));
 
@@ -227,11 +233,11 @@ router.get('/analytics', (req, res) => {
   // Attach top candidate name to each batch
   for (const b of recentScreenings) {
     const top = db.prepare(`
-      SELECT candidate_name FROM screenings
+      SELECT candidate_name, file_name FROM screenings
       WHERE created_by = ? AND batch_id = ?
       ORDER BY overall_score DESC LIMIT 1
     `).get(uid, b.batch_id);
-    b.top_candidate = top?.candidate_name || '—';
+    b.top_candidate = nameFromResumeFilename(top?.file_name) || top?.candidate_name || '—';
   }
 
   // ── Pipeline activity — candidate counts by stage ─────────────────────────
@@ -259,13 +265,13 @@ router.get('/analytics', (req, res) => {
   `).all(uid);
 
   const topCandidatesS = db.prepare(`
-    SELECT id, candidate_name as name, current_role as role, NULL as market,
+    SELECT id, candidate_name as name, file_name, current_role as role, NULL as market,
            email, overall_score as score, 'screening' as kind,
            'resume_upload' as source
     FROM screenings
     WHERE created_by = ? AND overall_score IS NOT NULL
     ORDER BY overall_score DESC LIMIT 10
-  `).all(uid);
+  `).all(uid).map(row => ({ ...row, name: nameFromResumeFilename(row.file_name) || row.name }));
 
   const topCandidates = [...topCandidatesC, ...topCandidatesS]
     .sort((a, b) => (b.score || 0) - (a.score || 0))

@@ -101,7 +101,7 @@ Analyze the resume against the job description and return ONLY valid JSON (no ma
 - quantitativeAnalysis.roleFit: match the candidate's actual roles, scope, seniority, and domain against the target role. Do not use location or protected characteristics.
 - quantitativeAnalysis.experience: compare only relevant experience evidenced in the CV against the JD's stated experience expectations. If the JD gives no experience expectation, score the demonstrated relevance and depth.
 - Return an integer from 0 to 100 for every quantitativeAnalysis field. These fields are required and must not be null.
-- The application calculates the final weighted score as Requirements 60%, Role fit 20%, Experience 20%, then applies: 80-100 Strong Hire, 60-79 Consider, below 60 Reject.
+- The application calculates an informational weighted score as Requirements 60%, Role fit 20%, Experience 20%. Its recommendation is based on the number of assessment requirements marked strong: 3 or more Strong Hire, 1 or 2 Consider, 0 Reject. If no requirements are available, review is needed.
 - Provide equally detailed, specific analysis for Strong Hire, Consider, and Reject; a high score is not a substitute for an explanation.
 - In summary, explain the candidate's fit for this particular job, connect their most relevant CV-supported experience and skills to the job's responsibilities, and identify the most important uncertainties or requirements to clarify. Use 6-8 substantive sentences rather than a list of keywords. Cover: (1) overall fit for the specific role, (2) the strongest CV-supported evidence with the technologies or scope actually demonstrated, (3) how that experience maps to the job's key responsibilities, (4) any seniority, domain or environment match, and (5) the most important uncertainties or requirements to clarify. Never return fewer than 5 sentences. Write plain prose without headings, scores, recommendation labels, bullet points, or protected-characteristic inferences.
 - For each important job requirement, assessment.requirements should explain the fit and cite specific CV evidence; where evidence is missing, say it is not shown in the CV, not that the candidate lacks the skill.
@@ -123,8 +123,7 @@ Analyze the resume against the job description and return ONLY valid JSON (no ma
   const result = parseScoringResponse(response);
   const quantitativeAnalysis = normaliseQuantitativeAnalysis(result.quantitativeAnalysis);
 
-  // Normalise to ensure all required fields exist. The server derives the
-  // weighted total and recommendation from these three model assessments.
+  // Normalise to ensure all required fields exist.
   return {
     score: result.score || 0,
     score_pct: result.score_pct || Math.round((result.score || 0) * 100),
@@ -150,7 +149,7 @@ function normaliseAssessment(assessment) {
   return {
     requirements: safeArray(assessment?.requirements).map(item => ({
       requirement: String(item.requirement || '').trim(),
-      fit: ['strong', 'partial', 'not_met'].includes(item.fit) ? item.fit : 'partial',
+      fit: ['strong', 'partial', 'not_met'].includes(item.fit) ? item.fit : null,
       evidence: String(item.evidence || '').trim(),
       evidenceSource: 'model_assessment',
     })).filter(item => item.requirement),

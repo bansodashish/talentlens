@@ -1,6 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ScreeningResult from './ScreeningResult';
 import api from '../utils/api';
@@ -73,4 +73,21 @@ test('explains why an unreliable assessment needs review', async () => {
   render(<MemoryRouter initialEntries={['/results/2']}><Routes><Route path="/results/:screeningId" element={<ScreeningResult />} /></Routes></MemoryRouter>);
   expect(await screen.findByText(/A reliable requirement assessment is unavailable/)).toBeInTheDocument();
   expect(screen.getByText('Not assessed')).toBeInTheDocument();
+});
+
+test('requires a choice before linking a same-name candidate', async () => {
+  api.get.mockResolvedValue({ data: { screening: { name: 'Jane Doe', assessment: {} } } });
+  api.patch.mockRejectedValueOnce({ response: { data: { code: 'CANDIDATE_CONFIRMATION_REQUIRED', candidates: [
+    { id: 8, name: 'Jane Doe', email: 'jane@example.com', current_title: 'Engineer' },
+    { id: 9, name: 'Jane Doe', current_title: 'Analyst' },
+  ] } } });
+  api.patch.mockResolvedValueOnce({ data: { screening: { name: 'Jane Doe', assessment: {}, reviewDecision: 'shortlisted', candidateId: 9 } } });
+  render(<MemoryRouter initialEntries={['/results/2']}><Routes><Route path="/results/:screeningId" element={<ScreeningResult />} /></Routes></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Add to Pipeline' }));
+  const choice = await screen.findByRole('button', { name: /Jane Doe Analyst/ });
+  expect(screen.getByRole('button', { name: 'Create new profile' })).toBeInTheDocument();
+  fireEvent.click(choice);
+  await waitFor(() => expect(api.patch).toHaveBeenLastCalledWith('/screen/screening/2/decision', { decision: 'shortlisted', candidateId: 9 }));
+  expect(await screen.findByText('Shortlisted')).toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });

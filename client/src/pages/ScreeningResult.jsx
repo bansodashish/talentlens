@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import api from '../utils/api';
 import { getSummaryDetails } from '../utils/screeningEvidence';
 
@@ -25,10 +25,13 @@ const EVIDENCE_SOURCE_LABEL = {
 export default function ScreeningResult() {
   const { screeningId } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const [screening, setScreening] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [pipelineLoading, setPipelineLoading] = useState(false);
+  const [candidateChoices, setCandidateChoices] = useState(null);
+  const prompted = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -39,18 +42,39 @@ export default function ScreeningResult() {
     return () => { active = false; };
   }, [screeningId]);
 
-  const addToPipeline = async () => {
+  const addToPipeline = useCallback(async (choice = {}) => {
     setPipelineLoading(true);
     setError('');
     try {
-      const response = await api.patch(`/screen/screening/${screeningId}/decision`, { decision: 'shortlisted' });
+      const response = await api.patch(`/screen/screening/${screeningId}/decision`, { decision: 'shortlisted', ...choice });
       setScreening(response.data.screening);
+      setCandidateChoices(null);
+      if (response.data.createdCandidate && location.state?.resumeFile) {
+        try {
+          const form = new FormData();
+          form.append('cv', location.state.resumeFile);
+          await api.put(`/candidates/${response.data.candidateId}`, form);
+        } catch (_) {
+          setError('The candidate was added, but the resume could not be attached. Upload it from the candidate profile.');
+        }
+      }
     } catch (requestError) {
-      setError(requestError.response?.data?.error || 'Could not add this candidate to the pipeline.');
+      if (requestError.response?.data?.code === 'CANDIDATE_CONFIRMATION_REQUIRED') {
+        setCandidateChoices(requestError.response.data.candidates);
+      } else {
+        setError(requestError.response?.data?.error || 'Could not add this candidate to the pipeline.');
+      }
     } finally {
       setPipelineLoading(false);
     }
-  };
+  }, [screeningId, location.state]);
+
+  useEffect(() => {
+    if (screening && location.state?.addToPipeline && !prompted.current) {
+      prompted.current = true;
+      addToPipeline();
+    }
+  }, [screening, location.state, addToPipeline]);
 
   if (loading) return <div className="p-10 flex justify-center"><div className="animate-spin rounded-full h-8 w-8 border-4 border-blue-600 border-t-transparent" /></div>;
   if (error && !screening) return <div className="card p-5 text-red-700 bg-red-50 border-red-200">{error}</div>;
@@ -71,6 +95,24 @@ export default function ScreeningResult() {
   return (
     <div className="max-w-7xl mx-auto space-y-5 pb-10">
       {error && <div className="p-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">{error}</div>}
+      {candidateChoices && (
+        <section role="dialog" aria-labelledby="candidate-choice-title" className="card p-5 space-y-3">
+          <h2 id="candidate-choice-title" className="font-semibold text-slate-900">Choose a candidate profile</h2>
+          <p className="text-sm text-slate-600">Select the matching person or create a separate profile.</p>
+          <div className="space-y-2">
+            {candidateChoices.map(candidate => (
+              <button key={candidate.id} type="button" disabled={pipelineLoading} onClick={() => addToPipeline({ candidateId: candidate.id })} className="w-full text-left border border-slate-200 rounded p-3 hover:bg-slate-50 disabled:opacity-60">
+                <span className="font-medium text-slate-900">{candidate.name}</span>
+                <span className="block text-sm text-slate-600">{[candidate.email, candidate.current_title].filter(Boolean).join(' · ') || 'No contact or role available'}</span>
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" className="btn-primary text-sm" disabled={pipelineLoading} onClick={() => addToPipeline({ createNew: true })}>Create new profile</button>
+            <button type="button" className="btn-secondary text-sm" disabled={pipelineLoading} onClick={() => setCandidateChoices(null)}>Cancel</button>
+          </div>
+        </section>
+      )}
       {screening.unreliableEvidence && <div role="alert" className="p-3 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg">Some extracted CV text was unreadable. This assessment may be unreliable; upload a readable CV and screen it again.</div>}
 
       <section className="card overflow-hidden">
@@ -80,7 +122,7 @@ export default function ScreeningResult() {
             <div className="flex items-center gap-2">
               <span className={`px-3 py-1.5 rounded-full border text-sm font-semibold ${RECOMMENDATION_STYLE[screening.recommendation] || 'bg-slate-100 text-slate-700 border-slate-200'}`}>{screening.recommendation || 'Review needed'}</span>
               {screening.reviewDecision && <span className="px-3 py-1.5 rounded-full bg-slate-100 text-slate-700 text-sm font-medium">{decisionLabels[screening.reviewDecision]}</span>}
-              {screening.reviewDecision !== 'shortlisted' && <button disabled={pipelineLoading} onClick={addToPipeline} className="btn-primary text-sm disabled:opacity-60">{pipelineLoading ? 'Adding...' : 'Add to Pipeline'}</button>}
+              {(screening.reviewDecision !== 'shortlisted' || !screening.candidateId) && <button disabled={pipelineLoading} onClick={() => addToPipeline()} className="btn-primary text-sm disabled:opacity-60">{pipelineLoading ? 'Adding...' : 'Add to Pipeline'}</button>}
             </div>
           </div>
 

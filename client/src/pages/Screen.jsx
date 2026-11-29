@@ -101,6 +101,7 @@ export function ResultCard({ c, onAddToPipeline, isAdded }) {
 }
 
 function ScreeningHistory({ jobFilter, onClearJobFilter }) {
+  const navigate = useNavigate();
   const [jobs, setJobs] = useState([]);
   const [selectedJob, setSelectedJob] = useState(jobFilter || '');
   const [search, setSearch] = useState('');
@@ -151,21 +152,7 @@ function ScreeningHistory({ jobFilter, onClearJobFilter }) {
     }
   };
 
-  const addToPipeline = async (c) => {
-    try {
-      await api.post('/candidates', {
-        name: c.name, email: c.email, job_title: c.jobTitle,
-        pipeline_stage: 'shortlisted', source: 'resume_upload',
-      });
-      setCandidates(prev => prev.map(x => x.id === c.id ? { ...x, status: 'In Pipeline' } : x));
-    } catch (err) {
-      const existingId = err.response?.data?.candidateId;
-      if (existingId) {
-        await api.patch(`/candidates/${existingId}`, { pipeline_stage: 'shortlisted' });
-        setCandidates(prev => prev.map(x => x.id === c.id ? { ...x, status: 'In Pipeline', candidateId: existingId } : x));
-      }
-    }
-  };
+  const addToPipeline = (c) => navigate(`/cv-match/results/${c.id}`, { state: { addToPipeline: true } });
 
   const removeFromPipeline = async (c) => {
     if (!c.candidateId) return;
@@ -346,8 +333,6 @@ export default function Screen() {
   const [results, setResults] = useState(() => Array.isArray(persistedState?.results) ? persistedState.results : []);
   const [batchId, setBatchId] = useState(() => persistedState?.batchId || null);
   const [savedMsg, setSavedMsg] = useState('');
-  const [addedToPipeline, setAddedToPipeline] = useState(new Set());
-  const [pipelineMsg, setPipelineMsg] = useState('');
   const fileInputRef = useRef(null);
   const consumedNavPrefill = useRef(false);
   const restoredBatchId = useRef(persistedState?.batchId || null);
@@ -410,7 +395,7 @@ export default function Screen() {
   useEffect(() => {
     const pendingBatchId = restoredBatchId.current;
     const restoredResults = persistedState?.results || [];
-    if (!pendingBatchId || !restoredResults.some(result => result.status === 'pending')) return undefined;
+    if (!pendingBatchId) return undefined;
 
     let active = true;
     let interval;
@@ -424,13 +409,16 @@ export default function Screen() {
         setResults(batch.results || []);
         if (batch.status === 'completed') clearInterval(interval);
       } catch (refreshError) {
-        if (active) setError(refreshError.response?.data?.error || 'Could not refresh the screening result.');
+        if (active) {
+          if (refreshError.response?.status === 404) { setResults([]); setBatchId(null); }
+          setError(refreshError.response?.status === 404 ? 'This screening batch is no longer available. Its job may have been deleted.' : (refreshError.response?.data?.error || 'Could not refresh the screening result.'));
+        }
         clearInterval(interval);
       }
     };
 
     refreshBatch();
-    interval = setInterval(refreshBatch, 2000);
+    if (restoredResults.some(result => result.status === 'pending')) interval = setInterval(refreshBatch, 2000);
     return () => {
       active = false;
       clearInterval(interval);
@@ -488,6 +476,7 @@ export default function Screen() {
 
     const form = new FormData();
     form.append('job_title', jobTitle);
+    form.append('job_id', selectedJobId);
     form.append('job_description', jobDescription);
     form.append('mode', scanMode);
     files.forEach(f => form.append('files', f));
@@ -547,7 +536,8 @@ export default function Screen() {
           clearInterval(interval);
           setLoading(false);
           setProgress(0);
-          setError('Lost connection to screening task: ' + (pollErr.response?.data?.error || pollErr.message));
+          if (pollErr.response?.status === 404) { setResults([]); setBatchId(null); }
+          setError(pollErr.response?.status === 404 ? 'This screening batch is no longer available. Its job may have been deleted.' : 'Lost connection to screening task: ' + (pollErr.response?.data?.error || pollErr.message));
         }
       }, 2000);
 
@@ -602,33 +592,7 @@ export default function Screen() {
     setTimeout(() => setSavedMsg(''), 4000);
   };
 
-  const addToPipeline = async (c) => {
-    const key = c.email || c.name || c.fileName;
-    if (addedToPipeline.has(key)) return;
-    try {
-      const matchedFile = files.find(f => f.name === c.fileName);
-      const form = new FormData();
-      form.append('name',           c.name || c.fileName || 'Unknown');
-      form.append('email',          c.email || '');
-      form.append('phone',          c.phone || '');
-      form.append('current_title',  c.currentRole || '');
-      form.append('ai_score',       c.overallScore || '');
-      form.append('ai_summary',     c.summary || '');
-      form.append('pipeline_stage', 'shortlisted');
-      form.append('source',         'resume_upload');
-      form.append('notes',          c.summary || '');
-      form.append('job_title',      jobTitle || '');
-      if (matchedFile) form.append('cv', matchedFile);
-
-      await api.post('/candidates', form, { headers: { 'Content-Type': 'multipart/form-data' } });
-      setAddedToPipeline(prev => new Set([...prev, key]));
-      setPipelineMsg(`${c.name || c.fileName} added to pipeline as Shortlisted.`);
-      setTimeout(() => setPipelineMsg(''), 4000);
-    } catch (err) {
-      setPipelineMsg(err.response?.data?.error || 'Could not add to pipeline.');
-      setTimeout(() => setPipelineMsg(''), 4000);
-    }
-  };
+  const addToPipeline = (c) => navigate(`/cv-match/results/${c.id}`, { state: { addToPipeline: true, resumeFile: files.find(file => file.name === c.fileName) || null } });
 
   return (
     <div className="space-y-5">
@@ -695,8 +659,6 @@ export default function Screen() {
                 setProgress(0);
                 setError('');
                 setSavedMsg('');
-                setPipelineMsg('');
-                setAddedToPipeline(new Set());
               }}
             >
               <option value="">{loadingJobs ? 'Loading jobs…' : '— Select a Job —'}</option>
@@ -886,21 +848,13 @@ export default function Screen() {
             </div>
           )}
 
-          {pipelineMsg && (
-            <div className="card p-3 bg-blue-50 border-blue-200 text-blue-800 text-sm flex items-center gap-2">
-              <span>📊</span>
-              <span>{pipelineMsg}</span>
-              <Link to="/pipeline" className="ml-auto text-blue-700 hover:underline font-medium text-xs">View Pipeline →</Link>
-            </div>
-          )}
-
           <div className="space-y-3">
             {results.map((c, i) => (
               <ResultCard
                 key={c.id || i}
                 c={c}
                 onAddToPipeline={addToPipeline}
-                isAdded={addedToPipeline.has(c.email || c.name || c.fileName)}
+                isAdded={c.reviewDecision === 'shortlisted' && Boolean(c.candidateId)}
               />
             ))}
           </div>
