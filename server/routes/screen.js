@@ -22,9 +22,12 @@ const { limitScreenings } = require('../middleware/planLimits');
 const { parseCV }        = require('../services/cvParser');
 const { scoreWithOpenAI } = require('../services/openaiScorer');
 const { composeHRSummary } = require('../services/screeningSummary');
+const { isCorruptText, validateScreeningText } = require('../services/cvTextQuality');
+const { RECOMMENDATION_POLICY, getQuantitativeAnalysis, recommendationFromAssessment, recommendationForScreeningRow } = require('../services/screeningRecommendation');
 const { scoreCandidate, detectRole, ALL_ROLES, extractContact, extractYears } = require('../services/scorer');
 const { extractJobTitle } = require('../utils/extractJobTitle');
 const { resolveUploadsDir } = require('../utils/storagePaths');
+const { nameFromResumeFilename } = require('../utils/resumeName');
 
 // Hard ceiling for a single OpenAI Luna call, so a stalled request can't keep
 // the whole batch (and the UI spinner) in `processing` forever.
@@ -35,7 +38,7 @@ function buildSummaryEvidence(assessment, recommendation) {
   const requirements = assessment?.requirements || [];
   const reasons = assessment?.reasons || [];
   const supportedRequirement = requirements.find(item => item.fit === 'strong' && item.evidenceSource === 'cv_excerpt' && item.evidence);
-  const supportedReason = reasons.find(item => item.evidenceSource === 'cv_excerpt' && item.evidence);
+  const supportedReason = reasons.find(item => typeof item.claim === 'string' && item.evidenceSource === 'cv_excerpt' && item.evidence);
   const evidence = supportedRequirement || supportedReason;
 
   if (!evidence) {
@@ -55,28 +58,6 @@ function buildSummaryEvidence(assessment, recommendation) {
   };
 }
 
-function getRecommendationForScore(score) {
-  if (score >= 80) return 'Strong Hire';
-  if (score >= 60) return 'Consider';
-  return 'Reject';
-}
-
-function getQuantitativeAnalysis(requirements, roleFit, experience) {
-  const components = [
-    { score: requirements, maximum: 60 },
-    { score: roleFit, maximum: 20 },
-    { score: experience, maximum: 20 },
-  ];
-
-  if (!components.every(({ score }) => Number.isFinite(score))) return null;
-
-  const total = components.reduce(
-    (sum, { score, maximum }) => sum + Math.round((Math.max(0, Math.min(100, score)) / 100) * maximum),
-    0
-  );
-  return { total, recommendation: getRecommendationForScore(total) };
-}
-
 // Convert local-scorer output into the same shape the UI / DB expects.
 function toScreeningShape(scored, contact, role, text, jobDescription) {
   const skills  = Math.round((scored.details.skills || 0) * 100);
@@ -88,7 +69,8 @@ function toScreeningShape(scored, contact, role, text, jobDescription) {
     : null;
   const quantitativeAnalysis = getQuantitativeAnalysis(skills, title, experience);
   const overall = quantitativeAnalysis?.total ?? null;
-  const recommendation = quantitativeAnalysis?.recommendation || 'Review needed';
+  const assessment = scored.assessment || { requirements: [], reasons: [], useCases: [], interviewQuestions: [] };
+  const recommendation = recommendationFromAssessment(assessment);
 
   // Pull matched JD skills as keySkills. Local mode no longer needs manual profile keywords.
   const keySkills = (scored.details.matchedSkills || [])
@@ -96,7 +78,6 @@ function toScreeningShape(scored, contact, role, text, jobDescription) {
 
   const roleTitle = role && ALL_ROLES[role] ? ALL_ROLES[role].title : '';
   
-  const assessment = scored.assessment || { requirements: [], reasons: [], useCases: [], interviewQuestions: [] };
   const summary = composeHRSummary({
     summary: scored.summary,
     strengths: scored.strengths || keySkills,
@@ -212,13 +193,11 @@ async function processScreeningsBackground({ batchId, mode, jobDescription, jobT
 
     try {
       plainText = await withTimeout(
-        Promise.resolve().then(() => parseCV(file.path, file.originalname)),
+        Promise.resolve().then(() => parseCV(file.path, file.originalname, { screening: true })),
         60_000,
         `Parsing ${file.originalname}`
       );
-      if (!plainText || plainText.trim().length < 20) {
-        throw new Error('Could not extract readable text from file.');
-      }
+      validateScreeningText(plainText);
 
       let result, raw;
       if (mode === 'local') {
@@ -248,8 +227,9 @@ async function processScreeningsBackground({ batchId, mode, jobDescription, jobT
         }
       }
 
+      raw.recommendationPolicy = RECOMMENDATION_POLICY;
       updateStmt.run(
-        result.name, result.email, result.phone, result.currentRole, result.yearsExperience,
+        nameFromResumeFilename(file.originalname) || result.name, result.email, result.phone, result.currentRole, result.yearsExperience,
         JSON.stringify(result.keySkills),
         result.supplyChainScore, result.procurementScore, result.logisticsScore, result.technologyScore,
         result.overallScore, result.recommendation, result.summary, plainText || null, JSON.stringify(raw),
@@ -287,32 +267,13 @@ async function processScreeningsBackground({ batchId, mode, jobDescription, jobT
     `).run(`Screened ${inserted.length} resume(s) (${mode === 'local' ? 'local scan' : 'OpenClaw local'})`, userId);
   } catch (_) {}
 
-  // Find-or-create a Job entry for this job title so it shows up in the Jobs tab.
-  // Re-screening the same title (case/whitespace-insensitive) reuses the
-  // existing job row instead of creating a duplicate.
-  if (jobTitle && jobTitle.trim()) {
-    try {
-      const existing = db.prepare(
-        `SELECT id FROM jobs WHERE created_by = ? AND lower(trim(title)) = lower(trim(?))`
-      ).get(userId, jobTitle);
-      if (existing) {
-        db.prepare('UPDATE jobs SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(existing.id);
-      } else {
-        db.prepare(`
-          INSERT INTO jobs (title, location, market, status, created_by)
-          VALUES (?, ?, ?, 'active', ?)
-        `).run(jobTitle.trim(), 'Not specified', 'Global', userId);
-      }
-    } catch (e) {
-      console.error('[screen] find-or-create job error:', e.message);
-    }
-  }
 }
 
 // ── POST /api/screen/resume ──────────────────────────────────────────────────
 router.post('/resume', limitScreenings, upload.array('files', MAX_CV_FILES), async (req, res) => {
   const jobDescription = req.body.job_description || req.body.jobDescription || '';
   const jobTitleInput = String(req.body.job_title || req.body.jobTitle || '').trim();
+  const selectedJobId = req.body.job_id || req.body.jobId;
   const requestedMode = String(req.body.mode || 'local').toLowerCase();
   const mode = ['local', 'openai'].includes(requestedMode) ? requestedMode : 'local';
   const files = req.files || [];
@@ -353,13 +314,33 @@ router.post('/resume', limitScreenings, upload.array('files', MAX_CV_FILES), asy
   // recruiter-entered job title is the guaranteed-accurate source of truth;
   // heuristic extraction from the JD text is only a defensive fallback (it
   // should never trigger now that job_title is a required field).
-  const batchJobTitle = jobTitleInput || extractJobTitle(jobDescription);
+  let batchJobTitle = jobTitleInput || extractJobTitle(jobDescription);
+
+  if (selectedJobId) {
+    const selectedJob = db.prepare('SELECT id, title FROM jobs WHERE id = ? AND created_by = ?').get(selectedJobId, req.user.id);
+    if (!selectedJob) {
+      files.forEach(f => { try { fs.unlinkSync(f.path); } catch (_) {} });
+      return res.status(404).json({ error: 'The selected job no longer exists.' });
+    }
+    batchJobTitle = selectedJob.title;
+  }
+
+  const existingJob = db.prepare(
+    'SELECT id FROM jobs WHERE created_by = ? AND lower(trim(title)) = lower(trim(?))'
+  ).get(req.user.id, batchJobTitle);
+  if (existingJob) {
+    db.prepare('UPDATE jobs SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(existingJob.id);
+  } else {
+    db.prepare(`INSERT INTO jobs (title, location, market, status, created_by)
+      VALUES (?, ?, ?, 'active', ?)`)
+      .run(batchJobTitle, 'Not specified', 'Global', req.user.id);
+  }
 
   // Pre-insert all records with status = 'pending'
   for (const file of files) {
     const r = insertStmt.run(
       batchId, file.originalname,
-      '', '', '', '', 0, '[]', 0, 0, 0, 0, 0,
+      nameFromResumeFilename(file.originalname), '', '', '', 0, '[]', 0, 0, 0, 0, 0,
       'Reject', 'Pending screening...', jobDescription, null, null,
       'pending', null, req.user.id, batchJobTitle || null
     );
@@ -454,11 +435,26 @@ function shapeScreeningRow(r) {
 
   if (!assessment) {
     assessment = {
-      requirements: [...strengths.slice(0, 4).map(skill => ({ requirement: skill, fit: 'strong', evidence: `Matched skill: ${skill}.`, evidenceSource: 'generated_fallback' })), ...gaps.slice(0, 4).map(skill => ({ requirement: skill, fit: 'not_met', evidence: `Gap identified: ${skill}.`, evidenceSource: 'generated_fallback' }))],
+      requirements: [],
       reasons: strengths.slice(0, 4).map(skill => ({ claim: skill, evidence: 'Identified from the candidate CV.', evidenceSource: 'generated_fallback' })),
       useCases: strengths.slice(0, 3).map(skill => ({ capability: skill, useCase: `Apply this capability in the ${r.job_title || 'target'} role.` })),
       interviewQuestions: gaps.slice(0, 4).map(gap => ({ question: `What experience do you have with ${gap}?`, gap })),
     };
+  }
+
+  let unreliableEvidence = isCorruptText(r.resume_text) || isCorruptText(r.summary);
+  let summaryContainsCorruptEvidence = false;
+  assessment = { ...assessment };
+  for (const section of ['requirements', 'reasons']) {
+    assessment[section] = (Array.isArray(assessment[section]) ? assessment[section] : []).filter(item => item && typeof item === 'object').map(item => {
+      if (!isCorruptText(item.evidence)) return item;
+      unreliableEvidence = true;
+      if (r.summary && r.summary.includes(item.evidence)) summaryContainsCorruptEvidence = true;
+      return { ...item, evidence: 'Evidence unavailable because the extracted text was unreadable.', evidenceSource: 'unavailable' };
+    });
+  }
+  for (const section of ['useCases', 'interviewQuestions']) {
+    assessment[section] = (Array.isArray(assessment[section]) ? assessment[section] : []).filter(item => item && typeof item === 'object');
   }
 
   const matchBreakdown = {
@@ -472,12 +468,16 @@ function shapeScreeningRow(r) {
     matchBreakdown.roleMatch,
     matchBreakdown.experience
   );
-  const recommendation = quantitativeAnalysis?.recommendation || 'Review needed';
+  const recommendation = recommendationForScreeningRow(r);
+  if (recommendation === 'Review needed') {
+    assessment.requirements = assessment.requirements.map(item => ({ ...item, fit: null }));
+  }
 
   return {
     id: r.id,
     fileName: r.file_name,
-    name: r.candidate_name,
+    name: nameFromResumeFilename(r.file_name) || r.candidate_name,
+    candidateId: r.candidate_id || null,
     email: r.email,
     phone: r.phone,
     currentRole: r.current_role,
@@ -491,8 +491,9 @@ function shapeScreeningRow(r) {
     overallScore:     quantitativeAnalysis?.total ?? null,
     matchBreakdown,
     recommendation,
+    unreliableEvidence,
     summary:          composeHRSummary({
-      summary: r.summary,
+      summary: isCorruptText(r.summary) || summaryContainsCorruptEvidence ? '' : r.summary,
       strengths,
       gaps,
       assessment,
@@ -586,29 +587,43 @@ router.patch('/screening/:id/decision', (req, res) => {
   const screening = db.prepare('SELECT * FROM screenings WHERE id = ? AND created_by = ?').get(req.params.id, req.user.id);
   if (!screening) return res.status(404).json({ error: 'Screening not found.' });
 
-  let candidateId = null;
+  let candidateId = screening.candidate_id || null;
+  let createdCandidate = false;
+  if (decision === 'shortlisted' && !candidateId) {
+    const displayName = nameFromResumeFilename(screening.file_name) || screening.candidate_name || '';
+    if (req.body.candidateId != null) {
+      const selected = db.prepare('SELECT id FROM candidates WHERE id = ? AND created_by = ?').get(req.body.candidateId, req.user.id);
+      if (!selected) return res.status(400).json({ error: 'Candidate not found.' });
+      candidateId = selected.id;
+    } else if (req.body.createNew !== true) {
+      const email = String(screening.email || '').trim();
+      const matches = email
+        ? db.prepare('SELECT id, name, email, current_title FROM candidates WHERE created_by = ? AND lower(trim(email)) = lower(trim(?))').all(req.user.id, email)
+        : db.prepare('SELECT id, name, email, current_title FROM candidates WHERE created_by = ? AND (lower(trim(name)) = lower(trim(?)) OR lower(trim(name)) = lower(trim(?)))').all(req.user.id, screening.candidate_name || '', displayName);
+      if (email && matches.length === 1) candidateId = matches[0].id;
+      else if (matches.length) return res.status(409).json({ code: 'CANDIDATE_CONFIRMATION_REQUIRED', error: 'Choose an existing candidate or create a new profile.', candidates: matches });
+    }
+  }
   db.transaction(() => {
     if (decision === 'shortlisted') {
-      const existing = screening.email
-        ? db.prepare('SELECT id FROM candidates WHERE created_by = ? AND lower(trim(email)) = lower(trim(?))').get(req.user.id, screening.email)
-        : db.prepare('SELECT id FROM candidates WHERE created_by = ? AND lower(trim(name)) = lower(trim(?))').get(req.user.id, screening.candidate_name);
-      if (existing) {
-        candidateId = existing.id;
+      const displayName = nameFromResumeFilename(screening.file_name) || screening.candidate_name;
+      if (candidateId) {
         db.prepare('UPDATE candidates SET pipeline_stage = ?, job_title = COALESCE(job_title, ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?')
           .run('shortlisted', screening.job_title, candidateId);
       } else {
         const created = db.prepare(`
           INSERT INTO candidates (name, email, phone, current_title, source, job_title, pipeline_stage, created_by)
           VALUES (?, ?, ?, ?, 'resume_upload', ?, 'shortlisted', ?)
-        `).run(screening.candidate_name || 'Unnamed candidate', screening.email, screening.phone, screening.current_role, screening.job_title, req.user.id);
+        `).run(displayName || 'Unnamed candidate', screening.email, screening.phone, screening.current_role, screening.job_title, req.user.id);
         candidateId = created.lastInsertRowid;
+        createdCandidate = true;
       }
     }
-    db.prepare('UPDATE screenings SET review_decision = ?, reviewed_at = CURRENT_TIMESTAMP WHERE id = ?').run(decision, screening.id);
+    db.prepare('UPDATE screenings SET review_decision = ?, reviewed_at = CURRENT_TIMESTAMP, candidate_id = ? WHERE id = ?').run(decision, candidateId, screening.id);
   })();
 
   const row = db.prepare('SELECT * FROM screenings WHERE id = ?').get(screening.id);
-  res.json({ screening: shapeScreeningRow(row), candidateId });
+  res.json({ screening: shapeScreeningRow(row), candidateId, createdCandidate });
 });
 
 // ── GET /api/screen/candidates ────────────────────────────────────────────────
@@ -628,27 +643,19 @@ router.get('/candidates', (req, res) => {
     clauses.push('lower(trim(s.job_title)) = lower(trim(?))');
     params.push(jobTitle);
   }
-  if (q) {
-    clauses.push('(s.candidate_name LIKE ? OR s.email LIKE ?)');
-    params.push(`%${q}%`, `%${q}%`);
-  }
-
   const rows = db.prepare(`
     SELECT
-      s.id, s.batch_id, s.candidate_name, s.email, s.job_title,
-      s.must_have_score, s.title_match_score, s.experience_score, s.created_at,
+      s.id, s.batch_id, s.candidate_name, s.file_name, s.email, s.job_title,
+      s.must_have_score, s.title_match_score, s.experience_score, s.recommendation, s.raw_json, s.resume_text, s.summary, s.created_at,
       c.id as candidate_id, c.pipeline_stage
     FROM screenings s
-    LEFT JOIN candidates c
-      ON c.created_by = s.created_by AND (
-        (s.email IS NOT NULL AND trim(s.email) <> '' AND lower(trim(c.email)) = lower(trim(s.email)))
-        OR ((s.email IS NULL OR trim(s.email) = '') AND lower(trim(c.name)) = lower(trim(s.candidate_name)))
-      )
+    LEFT JOIN candidates c ON c.id = s.candidate_id AND c.created_by = s.created_by
     WHERE ${clauses.join(' AND ')}
     ORDER BY s.created_at DESC
   `).all(...params);
 
   let candidates = rows.map(r => {
+    const displayName = nameFromResumeFilename(r.file_name) || r.candidate_name;
     const quantitativeAnalysis = getQuantitativeAnalysis(
       r.must_have_score,
       r.title_match_score,
@@ -657,22 +664,28 @@ router.get('/candidates', (req, res) => {
     return {
       id: r.id,
       batchId: r.batch_id,
-      name: r.candidate_name || '—',
+      name: displayName || '—',
       email: r.email || null,
       jobTitle: r.job_title || '—',
       matchScore: quantitativeAnalysis?.total ?? null,
-      recommendation: quantitativeAnalysis?.recommendation || 'Review needed',
+      recommendation: recommendationForScreeningRow(r),
       status: r.pipeline_stage ? 'In Pipeline' : 'Screened',
       candidateId: r.candidate_id || null,
       screenedOn: r.created_at,
     };
   });
 
+  if (q) {
+    const search = q.toLowerCase();
+    candidates = candidates.filter(candidate => candidate.name.toLowerCase().includes(search) || (candidate.email || '').toLowerCase().includes(search));
+  }
+
   // Deduplicate: keep only the latest screening per candidate+job combination.
   // Guards against the same CV being uploaded and screened multiple times.
   const seen = new Map();
   for (const c of candidates) {
-    const key = `${(c.email || c.name).toLowerCase().trim()}|||${c.jobTitle.toLowerCase().trim()}`;
+    const identity = c.candidateId ? `candidate:${c.candidateId}` : `screening:${c.id}`;
+    const key = `${identity}|||${c.jobTitle.toLowerCase().trim()}`;
     if (!seen.has(key) || c.screenedOn > seen.get(key).screenedOn) {
       seen.set(key, c);
     }

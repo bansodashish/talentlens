@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
+const { recommendationForScreeningRow } = require('../services/screeningRecommendation');
 
 // All routes require auth
 router.use(authMiddleware);
@@ -27,7 +28,7 @@ router.get('/', (req, res) => {
     `SELECT COUNT(*) as count FROM screenings WHERE created_by = ? AND lower(trim(job_title)) = lower(trim(?)) AND status = 'completed'`
   );
   const strongMatchCountStmt = db.prepare(
-    `SELECT COUNT(*) as count FROM screenings WHERE created_by = ? AND lower(trim(job_title)) = lower(trim(?)) AND status = 'completed' AND recommendation = 'Strong Hire'`
+    `SELECT raw_json, recommendation, must_have_score, title_match_score, experience_score, resume_text, summary FROM screenings WHERE created_by = ? AND lower(trim(job_title)) = lower(trim(?)) AND status = 'completed'`
   );
   const inPipelineCountStmt = db.prepare(
     `SELECT COUNT(*) as count FROM candidates WHERE created_by = ? AND lower(trim(job_title)) = lower(trim(?)) AND pipeline_stage IN (${PIPELINE_STAGES.map(() => '?').join(',')})`
@@ -36,13 +37,13 @@ router.get('/', (req, res) => {
   const withCounts = jobs.map(job => {
     const applicationCount = db.prepare('SELECT COUNT(*) as count FROM applications WHERE job_id = ?').get(job.id);
     const screened = screenedCountStmt.get(req.user.id, job.title);
-    const strongMatches = strongMatchCountStmt.get(req.user.id, job.title);
+    const strongMatches = strongMatchCountStmt.all(req.user.id, job.title).filter(row => recommendationForScreeningRow(row) === 'Strong Hire').length;
     const inPipeline = inPipelineCountStmt.get(req.user.id, job.title, ...PIPELINE_STAGES);
     return {
       ...job,
       application_count: applicationCount.count,
       screened_count: screened.count,
-      strong_match_count: strongMatches.count,
+      strong_match_count: strongMatches,
       in_pipeline_count: inPipeline.count,
     };
   });
@@ -108,7 +109,18 @@ router.put('/:id', (req, res) => {
 router.delete('/:id', (req, res) => {
   const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(req.params.id);
   if (!job || job.created_by !== req.user.id) return res.status(404).json({ error: 'Job not found.' });
-  db.prepare('DELETE FROM jobs WHERE id = ?').run(req.params.id);
+  db.transaction(() => {
+    db.prepare('DELETE FROM applications WHERE job_id = ?').run(job.id);
+    db.prepare('DELETE FROM cv_matches WHERE job_id = ?').run(job.id);
+    const shared = db.prepare(`
+      SELECT id FROM jobs WHERE created_by = ? AND id != ? AND lower(trim(title)) = lower(trim(?))
+    `).get(req.user.id, job.id, job.title);
+    if (!shared) {
+      db.prepare('DELETE FROM screenings WHERE created_by = ? AND lower(trim(job_title)) = lower(trim(?))')
+        .run(req.user.id, job.title);
+    }
+    db.prepare('DELETE FROM jobs WHERE id = ?').run(job.id);
+  })();
   res.json({ message: 'Job deleted.' });
 });
 

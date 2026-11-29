@@ -6,7 +6,7 @@
 const path = require('path');
 const fs = require('fs');
 
-async function parseCV(filePath, originalName = '') {
+async function parseCV(filePath, originalName = '', options = {}) {
   // Prefer extension from the original filename — multer stores temp files
   // without an extension, so path.extname(filePath) is often empty.
   const ext = (
@@ -28,6 +28,7 @@ async function parseCV(filePath, originalName = '') {
   }
 
   if (ext === '.doc') {
+    if (options.screening) throw new Error('Older .doc files cannot be screened reliably. Please upload a DOCX, text-based PDF, or UTF-8 TXT file.');
     // Fallback: read as buffer and extract printable ASCII
     const buffer = fs.readFileSync(filePath);
     const text = buffer
@@ -39,6 +40,14 @@ async function parseCV(filePath, originalName = '') {
   }
 
   if (['.txt', '.rtf', '.md'].includes(ext)) {
+    if (options.screening && ext === '.txt') {
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(filePath));
+      } catch (error) {
+        if (error.code !== 'ERR_ENCODING_INVALID_ENCODED_DATA') throw error;
+        throw new Error('Could not read the TXT encoding. Please upload a UTF-8 TXT, DOCX, or text-based PDF file.');
+      }
+    }
     return fs.readFileSync(filePath, 'utf8');
   }
 

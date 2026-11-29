@@ -101,6 +101,7 @@ test('OpenAI receives instructions for detailed grounded reports at every recomm
     assert.match(prompt, /equally detailed, specific analysis for Strong Hire, Consider, and Reject/i);
     assert.match(prompt, /not that the candidate lacks the skill/i);
     assert.match(prompt, /job description takes precedence/i);
+    assert.match(prompt, /3 or more Strong Hire, 1 or 2 Consider, 0 Reject/i);
     assert.match(prompt, /6-8 substantive sentences/);
     assert.match(prompt, /Never return fewer than 5 sentences/);
     assert.deepEqual(result.details.quantitativeAnalysis, { requirements: 90, roleFit: 85, experience: 80 });

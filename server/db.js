@@ -186,6 +186,7 @@ migrate('ALTER TABLE screenings RENAME COLUMN technology_score TO experience_sco
 migrate('ALTER TABLE screenings ADD COLUMN job_title TEXT');
 migrate('ALTER TABLE screenings ADD COLUMN review_decision TEXT');
 migrate('ALTER TABLE screenings ADD COLUMN reviewed_at DATETIME');
+migrate('ALTER TABLE screenings ADD COLUMN candidate_id INTEGER REFERENCES candidates(id) ON DELETE SET NULL');
 
 // Company field on jobs (added 2026-08-31)
 migrate('ALTER TABLE jobs ADD COLUMN company TEXT');

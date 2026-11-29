@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../utils/api';
 
 // ───────────────────────────────────────────────────────────────────────────────
@@ -589,6 +589,7 @@ const SCREENING_STATUS_FILTERS = ['All', 'Screened', 'In Pipeline'];
 
 
 function ScreeningsTab() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [jobs, setJobs] = useState([]);
   const [selectedJob, setSelectedJob] = useState(searchParams.get('job') || null);
@@ -638,27 +639,7 @@ function ScreeningsTab() {
     }
   };
 
-  const addToPipeline = async (c) => {
-    try {
-      await api.post('/candidates', {
-        name: c.name,
-        email: c.email,
-        job_title: c.jobTitle,
-        pipeline_stage: 'shortlisted',
-        source: 'resume_upload',
-      });
-      setCandidates(prev => prev.map(x => x.id === c.id ? { ...x, status: 'In Pipeline' } : x));
-    } catch (err) {
-      // If candidate already exists (duplicate email), patch their pipeline stage instead
-      if (err.response?.status === 409 || err.response?.data?.candidateId) {
-        const existingId = err.response?.data?.candidateId;
-        if (existingId) {
-          await api.patch(`/candidates/${existingId}`, { pipeline_stage: 'shortlisted' });
-          setCandidates(prev => prev.map(x => x.id === c.id ? { ...x, status: 'In Pipeline', candidateId: existingId } : x));
-        }
-      }
-    }
-  };
+  const addToPipeline = (c) => navigate(`/cv-match/results/${c.id}`, { state: { addToPipeline: true } });
 
   const removeFromPipeline = async (c) => {
     if (!c.candidateId) return;

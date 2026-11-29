@@ -1,4 +1,5 @@
 const express = require('express');
+const { recommendationForScreeningRow } = require('../services/screeningRecommendation');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
@@ -75,23 +76,12 @@ router.get('/:id', (req, res) => {
     ORDER BY m.created_at DESC LIMIT 10
   `).all(req.params.id);
 
-  // Latest completed screening for this candidate (matched by email, or name fallback)
-  const latestScreening = (() => {
-    if (candidate.email && candidate.email.trim()) {
-      return db.prepare(`
-        SELECT id, job_title, overall_score, recommendation, summary, raw_json, key_skills, created_at
-        FROM screenings
-        WHERE created_by = ? AND status = 'completed' AND lower(trim(email)) = lower(trim(?))
-        ORDER BY created_at DESC LIMIT 1
-      `).get(req.user.id, candidate.email.trim());
-    }
-    return db.prepare(`
-      SELECT id, job_title, overall_score, recommendation, summary, raw_json, key_skills, created_at
-      FROM screenings
-      WHERE created_by = ? AND status = 'completed' AND lower(trim(candidate_name)) = lower(trim(?))
-      ORDER BY created_at DESC LIMIT 1
-    `).get(req.user.id, candidate.name.trim());
-  })();
+  const latestScreening = db.prepare(`
+    SELECT id, job_title, overall_score, recommendation, summary, raw_json, key_skills, created_at, must_have_score, title_match_score, experience_score, resume_text
+    FROM screenings
+    WHERE created_by = ? AND status = 'completed' AND candidate_id = ?
+    ORDER BY created_at DESC LIMIT 1
+  `).get(req.user.id, candidate.id);
 
   // Parse strengths/gaps from raw_json if available
   let screeningDetail = null;
@@ -115,7 +105,7 @@ router.get('/:id', (req, res) => {
       id: latestScreening.id,
       jobTitle: latestScreening.job_title,
       overallScore: latestScreening.overall_score,
-      recommendation: latestScreening.recommendation,
+      recommendation: recommendationForScreeningRow(latestScreening),
       summary: latestScreening.summary,
       strengths,
       gaps,

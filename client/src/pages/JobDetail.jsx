@@ -9,6 +9,7 @@ export default function JobDetail() {
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [deleteError, setDeleteError] = useState('');
 
   useEffect(() => {
     api.get(`/jobs/${id}`)
@@ -18,9 +19,14 @@ export default function JobDetail() {
   }, [id, navigate]);
 
   const handleDelete = async () => {
-    if (!window.confirm('Delete this job?')) return;
-    await api.delete(`/jobs/${id}`);
-    navigate('/jobs');
+    if (!window.confirm('Delete this job and its applications and CV matches? Screening history for this title will also be deleted unless another job has the same title. Candidate profiles will be kept.')) return;
+    setDeleteError('');
+    try {
+      await api.delete(`/jobs/${id}`);
+      navigate('/jobs');
+    } catch (error) {
+      setDeleteError(error.response?.data?.error || 'Could not delete this job. Please try again.');
+    }
   };
 
   if (loading) return (
@@ -33,6 +39,7 @@ export default function JobDetail() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-5">
+      {deleteError && <p role="alert" className="text-sm text-red-700">{deleteError}</p>}
       <div className="flex items-start justify-between">
         <div>
           <button onClick={() => navigate('/jobs')} className="text-sm text-slate-500 hover:text-slate-700 mb-2">← Jobs</button>

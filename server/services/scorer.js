@@ -8,6 +8,8 @@
  * role library replacing the original tech-only roles.
  */
 
+const { isCorruptText } = require('./cvTextQuality');
+
 // Quick regex-based extraction of name/email/phone/years from raw CV text.
 // Shared by the keyword-based local scanner and the LocalAI embedding screener.
 // Common single-word CV section headings that are never a person's name.
@@ -466,9 +468,11 @@ function getRecommendation(scorePct) {
 
 function buildAssessment({ matchedSkills, missingSkills, requiredSkills, resumeText, roleTitle }) {
   const evidenceFor = (skill) => {
-    const line = resumeText.split(/\r?\n/).find(candidate => candidate.toLowerCase().includes(skill.toLowerCase()));
+    const line = resumeText.split(/\r?\n/).find(candidate => candidate.toLowerCase().includes(skill.toLowerCase()) && !isCorruptText(candidate));
+    const position = line ? line.toLowerCase().indexOf(skill.toLowerCase()) : -1;
+    const start = Math.max(0, position - 90);
     return line
-      ? { text: line.trim().slice(0, 180), source: 'cv_excerpt' }
+      ? { text: line.slice(start, start + 180).trim(), source: 'cv_excerpt' }
       : { text: `The CV mentions ${skill}, but no supporting line was extracted.`, source: 'generated_fallback' };
   };
   const requirements = requiredSkills.slice(0, 8).map(skill => {
