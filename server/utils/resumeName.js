@@ -7,7 +7,8 @@ function nameFromResumeFilename(filename) {
   const words = stem.replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim().split(/\s+/u).filter(Boolean);
   while (words.length && /^(cv|resume|résumé)$/iu.test(words[0])) words.shift();
   while (words.length && /^(cv|resume|résumé)$/iu.test(words[words.length - 1])) words.pop();
-  return words.join(' ');
+  const name = words.join(' ');
+  return /\p{L}/u.test(name) ? name : '';
 }
 
 module.exports = { nameFromResumeFilename };

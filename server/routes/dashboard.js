@@ -3,7 +3,7 @@ const router = express.Router();
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { recommendationForScreeningRow } = require('../services/screeningRecommendation');
-const { nameFromResumeFilename } = require('../utils/resumeName');
+const { resolveScreeningName } = require('../services/screeningName');
 
 router.use(authMiddleware);
 
@@ -233,11 +233,11 @@ router.get('/analytics', (req, res) => {
   // Attach top candidate name to each batch
   for (const b of recentScreenings) {
     const top = db.prepare(`
-      SELECT candidate_name, file_name FROM screenings
+      SELECT candidate_name, file_name, resume_text FROM screenings
       WHERE created_by = ? AND batch_id = ?
       ORDER BY overall_score DESC LIMIT 1
     `).get(uid, b.batch_id);
-    b.top_candidate = nameFromResumeFilename(top?.file_name) || top?.candidate_name || '—';
+    b.top_candidate = top ? resolveScreeningName(top) || 'Name unavailable' : 'Name unavailable';
   }
 
   // ── Pipeline activity — candidate counts by stage ─────────────────────────
@@ -265,13 +265,13 @@ router.get('/analytics', (req, res) => {
   `).all(uid);
 
   const topCandidatesS = db.prepare(`
-    SELECT id, candidate_name as name, file_name, current_role as role, NULL as market,
+    SELECT id, candidate_name, file_name, resume_text, current_role as role, NULL as market,
            email, overall_score as score, 'screening' as kind,
            'resume_upload' as source
     FROM screenings
     WHERE created_by = ? AND overall_score IS NOT NULL
     ORDER BY overall_score DESC LIMIT 10
-  `).all(uid).map(row => ({ ...row, name: nameFromResumeFilename(row.file_name) || row.name }));
+  `).all(uid).map(({ candidate_name, resume_text, ...row }) => ({ ...row, name: resolveScreeningName({ ...row, candidate_name, resume_text }) || 'Name unavailable' }));
 
   const topCandidates = [...topCandidatesC, ...topCandidatesS]
     .sort((a, b) => (b.score || 0) - (a.score || 0))

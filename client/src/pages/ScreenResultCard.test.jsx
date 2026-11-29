@@ -33,6 +33,8 @@ test('handles pending, failed, missing ID and already-added results', () => {
   rerender(<MemoryRouter><ResultCard c={{ fileName: 'failed.pdf', status: 'failed', error: 'Failed to screen' }} /></MemoryRouter>);
   expect(screen.getByText('Failed to screen')).toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'View Full Analysis' })).not.toBeInTheDocument();
+  rerender(<MemoryRouter><ResultCard c={{ fileName: 'resume 6.pdf', status: 'completed' }} /></MemoryRouter>);
+  expect(screen.getByText('Name unavailable')).toBeInTheDocument();
   rerender(<MemoryRouter><ResultCard c={{ name: 'No ID' }} isAdded /></MemoryRouter>);
   expect(screen.queryByRole('link', { name: 'View Full Analysis' })).not.toBeInTheDocument();
   expect(screen.getByText('Added to Pipeline')).toBeInTheDocument();

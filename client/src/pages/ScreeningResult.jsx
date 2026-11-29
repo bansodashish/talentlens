@@ -128,7 +128,7 @@ export default function ScreeningResult() {
 
           <div className="mt-5">
             <p className="text-xs uppercase tracking-wide text-slate-400">Candidate overview</p>
-            <h1 className="text-2xl font-bold text-slate-900 mt-1">{screening.name || screening.fileName}</h1>
+            <h1 className="text-2xl font-bold text-slate-900 mt-1">{screening.name || 'Name unavailable'}</h1>
             {screening.yearsExperience ? <p className="text-sm text-slate-500 mt-1">{screening.yearsExperience} years experience</p> : null}
           </div>
 

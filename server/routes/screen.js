@@ -28,6 +28,7 @@ const { scoreCandidate, detectRole, ALL_ROLES, extractContact, extractYears } = 
 const { extractJobTitle } = require('../utils/extractJobTitle');
 const { resolveUploadsDir } = require('../utils/storagePaths');
 const { nameFromResumeFilename } = require('../utils/resumeName');
+const { resolveScreeningName } = require('../services/screeningName');
 
 // Hard ceiling for a single OpenAI Luna call, so a stalled request can't keep
 // the whole batch (and the UI spinner) in `processing` forever.
@@ -229,7 +230,7 @@ async function processScreeningsBackground({ batchId, mode, jobDescription, jobT
 
       raw.recommendationPolicy = RECOMMENDATION_POLICY;
       updateStmt.run(
-        nameFromResumeFilename(file.originalname) || result.name, result.email, result.phone, result.currentRole, result.yearsExperience,
+        resolveScreeningName({ file_name: file.originalname, candidate_name: result.name, resume_text: plainText }), result.email, result.phone, result.currentRole, result.yearsExperience,
         JSON.stringify(result.keySkills),
         result.supplyChainScore, result.procurementScore, result.logisticsScore, result.technologyScore,
         result.overallScore, result.recommendation, result.summary, plainText || null, JSON.stringify(raw),
@@ -476,7 +477,7 @@ function shapeScreeningRow(r) {
   return {
     id: r.id,
     fileName: r.file_name,
-    name: nameFromResumeFilename(r.file_name) || r.candidate_name,
+    name: resolveScreeningName(r),
     candidateId: r.candidate_id || null,
     email: r.email,
     phone: r.phone,
@@ -590,23 +591,24 @@ router.patch('/screening/:id/decision', (req, res) => {
   let candidateId = screening.candidate_id || null;
   let createdCandidate = false;
   if (decision === 'shortlisted' && !candidateId) {
-    const displayName = nameFromResumeFilename(screening.file_name) || screening.candidate_name || '';
+    const displayName = resolveScreeningName(screening);
     if (req.body.candidateId != null) {
       const selected = db.prepare('SELECT id FROM candidates WHERE id = ? AND created_by = ?').get(req.body.candidateId, req.user.id);
       if (!selected) return res.status(400).json({ error: 'Candidate not found.' });
       candidateId = selected.id;
     } else if (req.body.createNew !== true) {
       const email = String(screening.email || '').trim();
+      const savedName = resolveScreeningName({ candidate_name: screening.candidate_name });
       const matches = email
         ? db.prepare('SELECT id, name, email, current_title FROM candidates WHERE created_by = ? AND lower(trim(email)) = lower(trim(?))').all(req.user.id, email)
-        : db.prepare('SELECT id, name, email, current_title FROM candidates WHERE created_by = ? AND (lower(trim(name)) = lower(trim(?)) OR lower(trim(name)) = lower(trim(?)))').all(req.user.id, screening.candidate_name || '', displayName);
+        : displayName ? db.prepare('SELECT id, name, email, current_title FROM candidates WHERE created_by = ? AND (lower(trim(name)) = lower(trim(?)) OR lower(trim(name)) = lower(trim(?)))').all(req.user.id, savedName || displayName, displayName) : [];
       if (email && matches.length === 1) candidateId = matches[0].id;
       else if (matches.length) return res.status(409).json({ code: 'CANDIDATE_CONFIRMATION_REQUIRED', error: 'Choose an existing candidate or create a new profile.', candidates: matches });
     }
   }
   db.transaction(() => {
     if (decision === 'shortlisted') {
-      const displayName = nameFromResumeFilename(screening.file_name) || screening.candidate_name;
+      const displayName = resolveScreeningName(screening);
       if (candidateId) {
         db.prepare('UPDATE candidates SET pipeline_stage = ?, job_title = COALESCE(job_title, ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?')
           .run('shortlisted', screening.job_title, candidateId);
@@ -655,7 +657,7 @@ router.get('/candidates', (req, res) => {
   `).all(...params);
 
   let candidates = rows.map(r => {
-    const displayName = nameFromResumeFilename(r.file_name) || r.candidate_name;
+    const displayName = resolveScreeningName(r);
     const quantitativeAnalysis = getQuantitativeAnalysis(
       r.must_have_score,
       r.title_match_score,
@@ -664,7 +666,7 @@ router.get('/candidates', (req, res) => {
     return {
       id: r.id,
       batchId: r.batch_id,
-      name: displayName || '—',
+      name: displayName || 'Name unavailable',
       email: r.email || null,
       jobTitle: r.job_title || '—',
       matchScore: quantitativeAnalysis?.total ?? null,
