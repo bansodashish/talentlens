@@ -110,14 +110,43 @@ router.delete('/:id', (req, res) => {
   const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(req.params.id);
   if (!job || job.created_by !== req.user.id) return res.status(404).json({ error: 'Job not found.' });
   db.transaction(() => {
-    db.prepare('DELETE FROM applications WHERE job_id = ?').run(job.id);
-    db.prepare('DELETE FROM cv_matches WHERE job_id = ?').run(job.id);
     const shared = db.prepare(`
       SELECT id FROM jobs WHERE created_by = ? AND id != ? AND lower(trim(title)) = lower(trim(?))
     `).get(req.user.id, job.id, job.title);
+    const candidates = db.prepare(`
+      SELECT c.id, c.job_title FROM candidates c
+      WHERE c.created_by = ? AND (
+        lower(trim(c.job_title)) = lower(trim(?)) OR
+        EXISTS (SELECT 1 FROM applications a WHERE a.candidate_id = c.id AND a.job_id = ?) OR
+        EXISTS (SELECT 1 FROM cv_matches m WHERE m.candidate_id = c.id AND m.job_id = ?) OR
+        EXISTS (SELECT 1 FROM screenings s WHERE s.candidate_id = c.id AND s.created_by = ? AND lower(trim(s.job_title)) = lower(trim(?)))
+      )
+    `).all(req.user.id, job.title, job.id, job.id, req.user.id, job.title);
+    const hasOtherLinks = db.prepare(`
+      SELECT EXISTS (SELECT 1 FROM applications WHERE candidate_id = ? AND (job_id IS NULL OR job_id != ?))
+          OR EXISTS (SELECT 1 FROM cv_matches WHERE candidate_id = ? AND (job_id IS NULL OR job_id != ?))
+          OR EXISTS (SELECT 1 FROM screenings WHERE candidate_id = ? AND
+            (created_by != ? OR job_title IS NULL OR trim(job_title) = '' OR lower(trim(job_title)) != lower(trim(?)))) AS linked
+    `);
+    db.prepare(`DELETE FROM activities WHERE user_id = ? AND entity_type = 'application'
+      AND entity_id IN (SELECT id FROM applications WHERE job_id = ?)`).run(req.user.id, job.id);
+    db.prepare("DELETE FROM activities WHERE user_id = ? AND entity_type = 'job' AND entity_id = ?").run(req.user.id, job.id);
+    db.prepare('DELETE FROM applications WHERE job_id = ?').run(job.id);
+    db.prepare('DELETE FROM cv_matches WHERE job_id = ?').run(job.id);
     if (!shared) {
       db.prepare('DELETE FROM screenings WHERE created_by = ? AND lower(trim(job_title)) = lower(trim(?))')
         .run(req.user.id, job.title);
+    }
+    for (const candidate of candidates) {
+      const differentTitle = candidate.job_title && candidate.job_title.trim().toLowerCase() !== job.title.trim().toLowerCase();
+      const otherLinks = hasOtherLinks.get(candidate.id, job.id, candidate.id, job.id, candidate.id, req.user.id, job.title).linked;
+      if (!shared && !differentTitle && !otherLinks) {
+        db.prepare("DELETE FROM activities WHERE user_id = ? AND entity_type = 'candidate' AND entity_id = ?").run(req.user.id, candidate.id);
+        db.prepare('DELETE FROM candidates WHERE id = ? AND created_by = ?').run(candidate.id, req.user.id);
+      } else if (!shared && !differentTitle && candidate.job_title) {
+        db.prepare('UPDATE candidates SET job_title = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND created_by = ?')
+          .run(candidate.id, req.user.id);
+      }
     }
     db.prepare('DELETE FROM jobs WHERE id = ?').run(job.id);
   })();

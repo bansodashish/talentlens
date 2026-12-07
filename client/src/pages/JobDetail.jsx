@@ -19,7 +19,7 @@ export default function JobDetail() {
   }, [id, navigate]);
 
   const handleDelete = async () => {
-    if (!window.confirm('Delete this job and its applications and CV matches? Screening history for this title will also be deleted unless another job has the same title. Candidate profiles will be kept.')) return;
+    if (!window.confirm('Permanently delete this job, its applications, CV matches and job-related activities? Screening history and candidate profiles associated only with this job will also be deleted. Shared candidates and records with an ambiguous job title will be kept.')) return;
     setDeleteError('');
     try {
       await api.delete(`/jobs/${id}`);

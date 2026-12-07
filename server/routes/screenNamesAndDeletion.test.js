@@ -10,8 +10,8 @@ test('screening names preserve legacy candidate links and deleted jobs stay dele
     CREATE TABLE jobs (id INTEGER PRIMARY KEY, title TEXT, location TEXT, market TEXT, status TEXT, created_by INTEGER, updated_at TEXT);
     CREATE TABLE screenings (id INTEGER PRIMARY KEY, batch_id TEXT, file_name TEXT, candidate_name TEXT, candidate_id INTEGER REFERENCES candidates(id) ON DELETE SET NULL, email TEXT, phone TEXT, current_role TEXT, years_experience REAL, key_skills TEXT, must_have_score INTEGER, nice_to_have_score INTEGER, title_match_score INTEGER, experience_score INTEGER, overall_score INTEGER, recommendation TEXT, summary TEXT, job_description TEXT, resume_text TEXT, raw_json TEXT, status TEXT, error_message TEXT, created_by INTEGER, job_title TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, review_decision TEXT, reviewed_at TEXT);
     CREATE TABLE candidates (id INTEGER PRIMARY KEY, name TEXT, email TEXT, phone TEXT, current_title TEXT, source TEXT, job_title TEXT, pipeline_stage TEXT, created_by INTEGER, updated_at TEXT);
-    CREATE TABLE applications (job_id INTEGER REFERENCES jobs(id));
-    CREATE TABLE cv_matches (job_id INTEGER REFERENCES jobs(id));
+    CREATE TABLE applications (id INTEGER PRIMARY KEY, job_id INTEGER REFERENCES jobs(id), candidate_id INTEGER REFERENCES candidates(id));
+    CREATE TABLE cv_matches (id INTEGER PRIMARY KEY, job_id INTEGER REFERENCES jobs(id), candidate_id INTEGER REFERENCES candidates(id));
     CREATE TABLE activities (type TEXT, description TEXT, entity_type TEXT, entity_id INTEGER, user_id INTEGER);
     INSERT INTO jobs (id, title, created_by) VALUES (1, 'Engineer', 1);
     INSERT INTO candidates (id, name, created_by, pipeline_stage) VALUES (1, 'Original Name', 1, 'shortlisted');
