@@ -260,7 +260,12 @@ function extractJdKeywords(jd) {
 }
 
 function findInText(keyword, text) {
-  return text.toLowerCase().includes(keyword.toLowerCase());
+  return skillPattern(keyword).test(text || '');
+}
+
+function skillPattern(skill) {
+  const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}+#])${escaped}(?![\\p{L}\\p{N}+#])`, 'iu');
 }
 
 const GENERAL_SKILLS = [
@@ -311,12 +316,7 @@ function unique(values) {
 }
 
 function extractSkillsFromText(text) {
-  const lower = (text || '').toLowerCase();
-  return KNOWN_SKILLS.filter(skill => {
-    const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(^|[^a-z0-9+#./-])${escaped}([^a-z0-9+#./-]|$)`, 'i');
-    return re.test(lower);
-  });
+  return KNOWN_SKILLS.filter(skill => findInText(skill, text));
 }
 
 function extractRequiredJdSkills(jd) {
@@ -468,8 +468,8 @@ function getRecommendation(scorePct) {
 
 function buildAssessment({ matchedSkills, missingSkills, requiredSkills, resumeText, roleTitle }) {
   const evidenceFor = (skill) => {
-    const line = resumeText.split(/\r?\n/).find(candidate => candidate.toLowerCase().includes(skill.toLowerCase()) && !isCorruptText(candidate));
-    const position = line ? line.toLowerCase().indexOf(skill.toLowerCase()) : -1;
+    const line = resumeText.split(/\r?\n/).find(candidate => findInText(skill, candidate) && !isCorruptText(candidate));
+    const position = line ? line.search(skillPattern(skill)) : -1;
     const start = Math.max(0, position - 90);
     return line
       ? { text: line.slice(start, start + 180).trim(), source: 'cv_excerpt' }
@@ -511,7 +511,7 @@ function buildAssessment({ matchedSkills, missingSkills, requiredSkills, resumeT
  * @param {string|null} targetRole  Key from ALL_ROLES (e.g. 'supply_chain_manager')
  * @returns {object} Scoring result
  */
-function scoreCandidate(resumeText, jobDescription, targetRole = null) {
+function scoreCandidate(resumeText, jobDescription, targetRole = null, jobTitle = '') {
   if (!resumeText || resumeText.trim().length < 20) {
     return {
       score: 0, score_pct: 0, rating: 1,
@@ -562,7 +562,7 @@ function scoreCandidate(resumeText, jobDescription, targetRole = null) {
     missingSkills: missedKeywords,
     requiredSkills: allKeywords,
     resumeText,
-    roleTitle: roleData?.title || '',
+    roleTitle: jobTitle,
   });
 
   // Note: Location info removed from strengths/gaps for skills-only focus
