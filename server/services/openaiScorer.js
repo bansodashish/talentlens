@@ -48,7 +48,7 @@ function normaliseQuantitativeAnalysis(analysis) {
   };
 }
 
-async function scoreWithOpenAI(resumeText, jobDescription, targetRole = null) {
+async function scoreWithOpenAI(resumeText, jobDescription, targetRole = null, jobTitle = '') {
   const { OpenAI } = require('openai');
   const client = new OpenAI({
     apiKey: process.env.OPENAI_API_KEY,
@@ -63,6 +63,8 @@ Analyse the provided CV and job description, then return a structured JSON scori
 You are an expert recruitment consultant analyzing how well a resume matches a job description.
 
 **IMPORTANT: Assess only job-related evidence from the CV. Do not infer protected characteristics or use them in the assessment.**
+
+Target job title: ${jobTitle || 'Not specified'}
 
 Job Description:
 ${jobDescription.slice(0, 3000)}

@@ -24,7 +24,7 @@ const { scoreWithOpenAI } = require('../services/openaiScorer');
 const { composeHRSummary } = require('../services/screeningSummary');
 const { isCorruptText, validateScreeningText } = require('../services/cvTextQuality');
 const { RECOMMENDATION_POLICY, getQuantitativeAnalysis, recommendationFromAssessment, recommendationForScreeningRow } = require('../services/screeningRecommendation');
-const { scoreCandidate, detectRole, ALL_ROLES, extractContact, extractYears } = require('../services/scorer');
+const { scoreCandidate, ALL_ROLES, extractContact, extractYears } = require('../services/scorer');
 const { extractJobTitle } = require('../utils/extractJobTitle');
 const { resolveUploadsDir } = require('../utils/storagePaths');
 const { nameFromResumeFilename } = require('../utils/resumeName');
@@ -60,7 +60,7 @@ function buildSummaryEvidence(assessment, recommendation) {
 }
 
 // Convert local-scorer output into the same shape the UI / DB expects.
-function toScreeningShape(scored, contact, role, text, jobDescription) {
+function toScreeningShape(scored, contact, text, jobDescription, jobTitle) {
   const skills  = Math.round((scored.details.skills || 0) * 100);
   const title = Number.isFinite(scored.details.title)
     ? Math.round(scored.details.title * 100)
@@ -77,22 +77,20 @@ function toScreeningShape(scored, contact, role, text, jobDescription) {
   const keySkills = (scored.details.matchedSkills || [])
     .slice(0, 12);
 
-  const roleTitle = role && ALL_ROLES[role] ? ALL_ROLES[role].title : '';
-  
   const summary = composeHRSummary({
     summary: scored.summary,
     strengths: scored.strengths || keySkills,
     gaps: scored.gaps,
     assessment,
-    jobTitle: extractJobTitle(jobDescription),
+    jobTitle: jobTitle || extractJobTitle(jobDescription),
   });
 
   return {
     name: contact.name || '',
     email: contact.email,
     phone: contact.phone,
-    currentRole: roleTitle,
-    jobTitle: extractJobTitle(jobDescription),
+    currentRole: '',
+    jobTitle: jobTitle || extractJobTitle(jobDescription),
     yearsExperience: extractYears(text),
     keySkills,
     supplyChainScore: skills,
@@ -201,28 +199,28 @@ async function processScreeningsBackground({ batchId, mode, jobDescription, jobT
       validateScreeningText(plainText);
 
       let result, raw;
+      const detectedRole = Object.entries(ALL_ROLES).find(([, role]) =>
+        (role.titlePatterns || []).some(pattern => pattern.toLowerCase() === String(jobTitle || '').trim().toLowerCase())
+      )?.[0] || null;
       if (mode === 'local') {
-        const detectedRole = detectRole(jobDescription) || detectRole(plainText);
-        const local = scoreCandidate(plainText, jobDescription, detectedRole);
+        const local = scoreCandidate(plainText, jobDescription, detectedRole, jobTitle);
         const contact = extractContact(plainText);
-        result = toScreeningShape(local, contact, detectedRole, plainText, jobDescription);
+        result = toScreeningShape(local, contact, plainText, jobDescription, jobTitle);
         raw = { mode: 'local', detectedRole, ...local };
       } else if (mode === 'openai') {
         const contact = extractContact(plainText);
         try {
-          const detectedRole = detectRole(jobDescription) || detectRole(plainText);
           const scored = await withTimeout(
-            scoreWithOpenAI(plainText, jobDescription, detectedRole),
+            scoreWithOpenAI(plainText, jobDescription, detectedRole, jobTitle),
             OPENAI_TIMEOUT_MS,
             `OpenAI Luna scoring of ${file.originalname}`
           );
-          result = toScreeningShape(scored, contact, detectedRole, plainText, jobDescription);
+          result = toScreeningShape(scored, contact, plainText, jobDescription, jobTitle);
           raw = { provider: 'openai', model: process.env.OPENAI_MODEL || 'gpt-6-luna', ...scored };
         } catch (err) {
           if (err.code !== 'OPENAI_INVALID_RESPONSE') throw err;
-          const detectedRole = detectRole(jobDescription) || detectRole(plainText);
-          const local = scoreCandidate(plainText, jobDescription, detectedRole);
-          result = toScreeningShape(local, contact, detectedRole, plainText, jobDescription);
+          const local = scoreCandidate(plainText, jobDescription, detectedRole, jobTitle);
+          result = toScreeningShape(local, contact, plainText, jobDescription, jobTitle);
           raw = { mode: 'local', fallbackFrom: 'openai_invalid_response', detectedRole, ...local };
           console.warn(`[background screen] ${file.originalname}: OpenAI returned invalid JSON; used local scoring fallback`);
         }
