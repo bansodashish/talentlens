@@ -114,6 +114,7 @@ export default function ScreeningResult() {
         </section>
       )}
       {screening.unreliableEvidence && <div role="alert" className="p-3 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg">Some extracted CV text was unreadable. This assessment may be unreliable; upload a readable CV and screen it again.</div>}
+      {screening.openaiFallback && <div role="alert" className="p-3 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg">OpenAI returned an invalid response, so this result used local screening. Retry OpenAI screening for an AI assessment.</div>}
 
       <section className="card overflow-hidden">
         <div className="p-5 md:p-6">
@@ -147,6 +148,7 @@ export default function ScreeningResult() {
 
             <aside className="rounded-lg border border-slate-100 bg-slate-50/70 p-5">
               <h2 className="font-semibold text-slate-900">Assessment Overview</h2>
+              <p className="mt-3 text-sm text-slate-600">Screening mode: {screening.screeningProvider === 'openai' ? 'OpenAI' : screening.screeningProvider === 'local' ? 'Local' : 'Unknown'}</p>
               <span className={`mt-4 inline-flex px-3 py-1.5 rounded-full border text-sm font-semibold ${RECOMMENDATION_STYLE[screening.recommendation] || 'bg-slate-100 text-slate-700 border-slate-200'}`}>{screening.recommendation || 'Review needed'}</span>
               <p className="mt-3 text-sm leading-relaxed text-slate-600">{screening.recommendation === 'Review needed' ? 'A reliable requirement assessment is unavailable. Screen a readable CV again before making a decision.' : "Review the candidate's CV evidence and clarify key requirements before making a decision."}</p>
             </aside>
@@ -191,7 +193,7 @@ export default function ScreeningResult() {
         </div>
       </div>
 
-      <aside className="border-t border-slate-200 pt-5 text-xs text-slate-500 leading-relaxed">AI-assisted assessment based on the CV and requirements supplied for this role. It supports recruiter review and must not determine a hiring outcome on its own.</aside>
+      <aside className="border-t border-slate-200 pt-5 text-xs text-slate-500 leading-relaxed">{screening.screeningProvider === 'openai' ? 'AI-assisted assessment' : screening.screeningProvider === 'local' ? 'Keyword-based assessment' : 'Screening assessment'} based on the CV and requirements supplied for this role. It supports recruiter review and must not determine a hiring outcome on its own.</aside>
       <Link to="/cv-match" className="text-sm text-blue-700 hover:text-blue-900 font-medium">Screen another candidate</Link>
     </div>
   );
