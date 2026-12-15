@@ -52,8 +52,13 @@ export default function Admin() {
 
   const handleDelete = async (id, name) => {
     if (!window.confirm(`Delete user "${name}"? This cannot be undone.`)) return;
-    await api.delete(`/users/${id}`);
-    setUsers(prev => prev.filter(u => u.id !== id));
+    setError('');
+    try {
+      await api.delete(`/users/${id}`);
+      setUsers(prev => prev.filter(u => u.id !== id));
+    } catch (err) {
+      setError(err?.response?.data?.error || 'Failed to delete user.');
+    }
   };
 
   if (loading) return (
