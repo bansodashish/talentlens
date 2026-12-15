@@ -103,10 +103,66 @@ router.patch('/upgrade-requests/:id/dismiss', authMiddleware, adminOnly, (req, r
 
 // DELETE /api/users/:id — delete user (admin only, cannot delete self)
 router.delete('/:id', authMiddleware, adminOnly, (req, res) => {
-  if (parseInt(req.params.id) === req.user.id)
+  const userId = Number.parseInt(req.params.id, 10);
+  if (!Number.isInteger(userId) || userId < 1)
+    return res.status(400).json({ error: 'Invalid user id.' });
+
+  if (userId === req.user.id)
     return res.status(400).json({ error: 'Cannot delete your own account.' });
-  db.prepare('DELETE FROM users WHERE id = ?').run(req.params.id);
-  res.json({ success: true });
+
+  const exists = db.prepare('SELECT id FROM users WHERE id = ?').get(userId);
+  if (!exists) return res.status(404).json({ error: 'User not found.' });
+
+  const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1");
+  const tableExists = tableName => Boolean(hasTable.get(tableName));
+
+  const deleteUserCascade = db.transaction((id) => {
+    if (tableExists('recruitment_tasks')) db.prepare('DELETE FROM recruitment_tasks WHERE created_by = ?').run(id);
+    if (tableExists('password_resets')) db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(id);
+    if (tableExists('email_verifications')) db.prepare('DELETE FROM email_verifications WHERE user_id = ?').run(id);
+    if (tableExists('upgrade_requests')) db.prepare('DELETE FROM upgrade_requests WHERE user_id = ?').run(id);
+    if (tableExists('activities')) db.prepare('DELETE FROM activities WHERE user_id = ?').run(id);
+    if (tableExists('scraper_sessions')) db.prepare('DELETE FROM scraper_sessions WHERE created_by = ?').run(id);
+
+    if (tableExists('applications')) {
+      db.prepare(`
+        DELETE FROM applications
+        WHERE candidate_id IN (SELECT id FROM candidates WHERE created_by = ?)
+           OR job_id IN (SELECT id FROM jobs WHERE created_by = ?)
+      `).run(id, id);
+    }
+
+    if (tableExists('cv_matches')) {
+      db.prepare(`
+        DELETE FROM cv_matches
+        WHERE created_by = ?
+           OR candidate_id IN (SELECT id FROM candidates WHERE created_by = ?)
+           OR job_id IN (SELECT id FROM jobs WHERE created_by = ?)
+      `).run(id, id, id);
+    }
+
+    if (tableExists('screenings')) {
+      db.prepare(`
+        DELETE FROM screenings
+        WHERE created_by = ?
+           OR candidate_id IN (SELECT id FROM candidates WHERE created_by = ?)
+      `).run(id, id);
+    }
+
+    if (tableExists('candidates')) db.prepare('DELETE FROM candidates WHERE created_by = ?').run(id);
+    if (tableExists('jobs')) db.prepare('DELETE FROM jobs WHERE created_by = ?').run(id);
+    if (tableExists('searches')) db.prepare('DELETE FROM searches WHERE created_by = ?').run(id);
+
+    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  });
+
+  try {
+    deleteUserCascade(userId);
+    return res.json({ success: true, deletedUserId: userId });
+  } catch (err) {
+    console.error(`[users] failed to delete user ${userId}:`, err.message);
+    return res.status(500).json({ error: 'Failed to delete user and related records.' });
+  }
 });
 
 module.exports = router;
