@@ -13,6 +13,9 @@ test('batch, detail and history use the same policy for new and legacy screening
     { id: 5, batch_id: 'batch', candidate_name: 'Missing assessment', job_title: 'Engineer', key_skills: '["Python","SQL","Docker"]', raw_json: '{}', recommendation: 'Reject', must_have_score: 0, title_match_score: 0, experience_score: 0, status: 'completed', created_at: '2026-01-05' },
     { id: 6, batch_id: 'batch', candidate_name: 'Malformed assessment', job_title: 'Engineer', key_skills: '[]', raw_json: JSON.stringify({ assessment: { requirements: [null, { requirement: 'Python', fit: 'strong' }, { requirement: 'SQL', fit: null }], reasons: 'invalid', useCases: 'invalid' } }), recommendation: 'Reject', must_have_score: 0, title_match_score: 0, experience_score: 0, status: 'completed', created_at: '2026-01-06' },
   ];
+  rows[0].raw_json = JSON.stringify({ ...JSON.parse(rows[0].raw_json), provider: 'openai' });
+  rows[1].raw_json = JSON.stringify({ ...JSON.parse(rows[1].raw_json), mode: 'local', fallbackFrom: 'openai_invalid_response' });
+  rows[3].raw_json = JSON.stringify({ ...JSON.parse(rows[3].raw_json), mode: 'local' });
   const database = {
     prepare(sql) {
       return {
@@ -47,6 +50,12 @@ test('batch, detail and history use the same policy for new and legacy screening
 
   const batch = invoke('/batch/:batchId', { batchId: 'batch' }).results;
   const history = invoke('/candidates').candidates;
+  for (const [id, provider, fallback] of [[1, 'openai', false], [2, 'local', true], [3, 'unknown', false], [4, 'local', false]]) {
+    for (const result of [batch.find(row => row.id === id), invoke('/screening/:id', { id }).screening, history.find(row => row.id === id)]) {
+      assert.equal(result.screeningProvider, provider);
+      assert.equal(result.openaiFallback, fallback);
+    }
+  }
   for (const [id, expected] of [[1, 'Consider'], [2, 'Review needed'], [3, 'Strong Hire'], [4, 'Strong Hire'], [5, 'Review needed'], [6, 'Review needed']]) {
     assert.equal(batch.find(row => row.id === id).recommendation, expected);
     assert.equal(invoke('/screening/:id', { id }).screening.recommendation, expected);

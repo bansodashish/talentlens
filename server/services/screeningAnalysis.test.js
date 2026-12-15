@@ -106,6 +106,14 @@ test('OpenAI receives instructions for detailed grounded reports at every recomm
     assert.match(prompt, /Never return fewer than 5 sentences/);
     assert.deepEqual(result.details.quantitativeAnalysis, { requirements: 90, roleFit: 85, experience: 80 });
     assert.equal(result.assessment.reasons[0].evidenceSource, 'model_assessment');
+
+    const longResume = `${'Resume content. '.repeat(350)}Experience with PAYE and payroll reconciliation.`;
+    const longJob = `${'Job details. '.repeat(250)}Auto-enrolment and KeyPay required.`;
+    await scoreWithOpenAI(longResume, longJob);
+    assert.ok(request.messages[1].content.includes(longResume));
+    assert.ok(request.messages[1].content.includes(longJob));
+    await assert.rejects(() => scoreWithOpenAI('x'.repeat(50001), 'Payroll'), /resume.*too long/i);
+    await assert.rejects(() => scoreWithOpenAI('Payroll experience', 'x'.repeat(30001)), /job description.*too long/i);
   } finally {
     Module._load = originalLoad;
   }

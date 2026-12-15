@@ -245,7 +245,7 @@ function extractJdKeywords(jd) {
     'you', 'our', 'your', 'their', 'they', 'from', 'into', 'been', 'able', 'role',
     'team', 'work', 'skills', 'experience', 'required', 'must', 'ideal', 'candidate',
     'looking', 'strong', 'excellent', 'great', 'good', 'high', 'level', 'years',
-    'working', 'including', 'across', 'within', 'between', 'ensure', 'manage',
+    'working', 'including', 'across', 'within', 'between', 'ensure', 'manage', 'rest',
   ]);
 
   const unigrams = words.filter(w => w.length > 3 && !common.has(w));
@@ -264,6 +264,15 @@ function findInText(keyword, text) {
 }
 
 function skillPattern(skill) {
+  if (skill === 'rest') {
+    return /(?<![\p{L}\p{N}+#])(?:REST(?![\p{L}\p{N}+#])|rest(?:ful)?(?=\s+(?:apis?|services?|endpoints?)\b))/u;
+  }
+  if (skill === 'auto-enrolment') {
+    return /(?<![\p{L}\p{N}+#])auto[\s-]*enrol+l?ment(?![\p{L}\p{N}+#])/iu;
+  }
+  if (skill === 'national insurance') {
+    return /(?<![\p{L}\p{N}+#])(?:national insurance|NICs?)(?![\p{L}\p{N}+#])/iu;
+  }
   const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?<![\\p{L}\\p{N}+#])${escaped}(?![\\p{L}\\p{N}+#])`, 'iu');
 }
@@ -281,6 +290,8 @@ const GENERAL_SKILLS = [
   'selenium', 'snowflake', 'soap', 'spark', 'spring', 'spring boot', 'sql',
   'sql server', 'tableau', 'terraform', 'test automation', 'testng',
   'typescript', 'unit testing', 'vue',
+  'payroll', 'auto-enrolment', 'paye', 'national insurance', 'hmrc',
+  'keypay', 'pension', 'payslips', 'p45', 'reconciliation',
 ];
 
 const KNOWN_SKILLS = [...new Set(

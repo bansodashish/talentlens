@@ -49,6 +49,8 @@ function normaliseQuantitativeAnalysis(analysis) {
 }
 
 async function scoreWithOpenAI(resumeText, jobDescription, targetRole = null, jobTitle = '') {
+  if (resumeText.length > 50000) throw new Error('Resume text is too long for AI screening (maximum 50,000 characters). Please shorten it and retry.');
+  if (jobDescription.length > 30000) throw new Error('Job description is too long for AI screening (maximum 30,000 characters). Please shorten it and retry.');
   const { OpenAI } = require('openai');
   const client = new OpenAI({
     apiKey: process.env.OPENAI_API_KEY,
@@ -67,10 +69,10 @@ You are an expert recruitment consultant analyzing how well a resume matches a j
 Target job title: ${jobTitle || 'Not specified'}
 
 Job Description:
-${jobDescription.slice(0, 3000)}
+${jobDescription}
 
 Resume:
-${resumeText.slice(0, 4000)}
+${resumeText}
 
 Inferred role hint: ${targetRole || 'Not specified'} (may be inaccurate; the job description takes precedence)
 

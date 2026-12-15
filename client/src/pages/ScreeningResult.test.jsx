@@ -68,6 +68,20 @@ test('warns when saved evidence was unreadable', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('assessment may be unreliable');
 });
 
+test.each([
+  ['openai', false, 'OpenAI'],
+  ['local', false, 'Local'],
+  ['local', true, 'Local'],
+  [undefined, false, 'Unknown'],
+])('shows the actual screening mode and fallback warning', async (screeningProvider, openaiFallback, label) => {
+  api.get.mockResolvedValue({ data: { screening: { name: 'Candidate', screeningProvider, openaiFallback, assessment: {} } } });
+  render(<MemoryRouter initialEntries={['/results/2']}><Routes><Route path="/results/:screeningId" element={<ScreeningResult />} /></Routes></MemoryRouter>);
+  expect(await screen.findByText(`Screening mode: ${label}`)).toBeInTheDocument();
+  expect(screen.getByText(new RegExp(`^${screeningProvider === 'openai' ? 'AI-assisted' : screeningProvider === 'local' ? 'Keyword-based' : 'Screening'} assessment based on`))).toBeInTheDocument();
+  if (openaiFallback) expect(screen.getByRole('alert')).toHaveTextContent('OpenAI returned an invalid response');
+  else expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
 test('shows a placeholder when no candidate name is available', async () => {
   api.get.mockResolvedValue({ data: { screening: { name: '', fileName: 'resume 6.pdf', assessment: {} } } });
   render(<MemoryRouter initialEntries={['/results/2']}><Routes><Route path="/results/:screeningId" element={<ScreeningResult />} /></Routes></MemoryRouter>);

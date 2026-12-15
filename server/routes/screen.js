@@ -209,21 +209,13 @@ async function processScreeningsBackground({ batchId, mode, jobDescription, jobT
         raw = { mode: 'local', detectedRole, ...local };
       } else if (mode === 'openai') {
         const contact = extractContact(plainText);
-        try {
-          const scored = await withTimeout(
-            scoreWithOpenAI(plainText, jobDescription, detectedRole, jobTitle),
-            OPENAI_TIMEOUT_MS,
-            `OpenAI Luna scoring of ${file.originalname}`
-          );
-          result = toScreeningShape(scored, contact, plainText, jobDescription, jobTitle);
-          raw = { provider: 'openai', model: process.env.OPENAI_MODEL || 'gpt-6-luna', ...scored };
-        } catch (err) {
-          if (err.code !== 'OPENAI_INVALID_RESPONSE') throw err;
-          const local = scoreCandidate(plainText, jobDescription, detectedRole, jobTitle);
-          result = toScreeningShape(local, contact, plainText, jobDescription, jobTitle);
-          raw = { mode: 'local', fallbackFrom: 'openai_invalid_response', detectedRole, ...local };
-          console.warn(`[background screen] ${file.originalname}: OpenAI returned invalid JSON; used local scoring fallback`);
-        }
+        const scored = await withTimeout(
+          scoreWithOpenAI(plainText, jobDescription, detectedRole, jobTitle),
+          OPENAI_TIMEOUT_MS,
+          `OpenAI Luna scoring of ${file.originalname}`
+        );
+        result = toScreeningShape(scored, contact, plainText, jobDescription, jobTitle);
+        raw = { provider: 'openai', model: process.env.OPENAI_MODEL || 'gpt-6-luna', ...scored };
       }
 
       raw.recommendationPolicy = RECOMMENDATION_POLICY;
@@ -240,7 +232,9 @@ async function processScreeningsBackground({ batchId, mode, jobDescription, jobT
       const rawMsg = err.response?.data?.error?.message || err.message || 'Unknown error';
 
       let error = rawMsg;
-      if (mode === 'openai' && /401|incorrect api key|invalid api key|authentication/i.test(rawMsg)) {
+      if (mode === 'openai' && err.code === 'OPENAI_INVALID_RESPONSE') {
+        error = 'OpenAI returned an invalid screening response. Please retry the screening.';
+      } else if (mode === 'openai' && /401|incorrect api key|invalid api key|authentication/i.test(rawMsg)) {
         error = 'OpenAI authentication failed. Check OPENAI_API_KEY in server/.env and restart the API.';
       } else if (mode === 'openai' && /timed out|timeout|ECONNRESET|ETIMEDOUT/i.test(rawMsg)) {
         error = `OpenAI Luna did not respond within ${OPENAI_TIMEOUT_MS / 1000}s. Check OPENAI_MODEL and network access, or retry with fewer files.`;
@@ -408,6 +402,8 @@ function shapeScreeningRow(r) {
   let strengths = [];
   let gaps = [];
   let assessment = null;
+  let screeningProvider = 'unknown';
+  let openaiFallback = false;
   const keySkillsParsed = r.key_skills ? JSON.parse(r.key_skills) : [];
 
   if (r.raw_json) {
@@ -416,6 +412,9 @@ function shapeScreeningRow(r) {
       strengths = (raw.strengths || []).map(s => s.replace(/^Matched:\s*/i, ''));
       gaps = (raw.gaps || []).map(g => g.replace(/^Missing:\s*/i, ''));
       assessment = raw.assessment || null;
+      if (raw.mode === 'local') screeningProvider = 'local';
+      else if (raw.provider === 'openai') screeningProvider = 'openai';
+      openaiFallback = screeningProvider === 'local' && raw.fallbackFrom === 'openai_invalid_response';
     } catch (_) {}
   }
 
@@ -490,6 +489,8 @@ function shapeScreeningRow(r) {
     overallScore:     quantitativeAnalysis?.total ?? null,
     matchBreakdown,
     recommendation,
+    screeningProvider,
+    openaiFallback,
     unreliableEvidence,
     summary:          composeHRSummary({
       summary: isCorruptText(r.summary) || summaryContainsCorruptEvidence ? '' : r.summary,
@@ -656,6 +657,7 @@ router.get('/candidates', (req, res) => {
 
   let candidates = rows.map(r => {
     const displayName = resolveScreeningName(r);
+    const { screeningProvider, openaiFallback } = shapeScreeningRow(r);
     const quantitativeAnalysis = getQuantitativeAnalysis(
       r.must_have_score,
       r.title_match_score,
@@ -669,6 +671,8 @@ router.get('/candidates', (req, res) => {
       jobTitle: r.job_title || '—',
       matchScore: quantitativeAnalysis?.total ?? null,
       recommendation: recommendationForScreeningRow(r),
+      screeningProvider,
+      openaiFallback,
       status: r.pipeline_stage ? 'In Pipeline' : 'Screened',
       candidateId: r.candidate_id || null,
       screenedOn: r.created_at,
