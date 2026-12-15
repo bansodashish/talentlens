@@ -7,36 +7,42 @@
 const TIMEOUT_MS = Number(process.env.OPENAI_TIMEOUT_MS || 120000);
 const MAX_COMPLETION_TOKENS = Number(process.env.OPENAI_MAX_COMPLETION_TOKENS || 2600);
 
+function invalidResponse(reason, message) {
+  return Object.assign(new Error(message), { code: 'OPENAI_INVALID_RESPONSE', reason });
+}
+
 function parseScoringResponse(response) {
   const choice = response?.choices?.[0];
   const content = choice?.message?.content;
+  if (choice?.message?.refusal || choice?.finish_reason === 'content_filter') {
+    throw invalidResponse('refused', 'OpenAI declined to generate this assessment.');
+  }
+  if (choice?.finish_reason === 'length') {
+    throw invalidResponse('truncated', 'OpenAI reached the output token limit before completing the assessment.');
+  }
   if (typeof content !== 'string' || !content.trim()) {
-    const error = new Error('OpenAI returned an empty scoring response.');
-    error.code = 'OPENAI_INVALID_RESPONSE';
-    throw error;
+    throw invalidResponse('empty', 'OpenAI returned an empty scoring response.');
   }
+  let parsed;
   try {
-    return JSON.parse(content);
+    parsed = JSON.parse(content);
   } catch (err) {
-    const reason = choice?.finish_reason === 'length' ? ' The response was truncated; please retry the screening.' : '';
-    const error = new Error(`OpenAI returned an invalid scoring response.${reason}`);
-    error.code = 'OPENAI_INVALID_RESPONSE';
-    throw error;
+    throw invalidResponse('invalid_json', 'OpenAI returned malformed JSON instead of a complete assessment.');
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw invalidResponse('invalid_json', 'OpenAI returned an invalid assessment object.');
+  }
+  return parsed;
 }
 
 function normaliseQuantitativeAnalysis(analysis) {
   const toScore = (value, label) => {
-    if (value === null || value === undefined || value === '') {
-      const error = new Error(`OpenAI returned a missing ${label} score.`);
-      error.code = 'OPENAI_INVALID_RESPONSE';
-      throw error;
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) {
+      throw invalidResponse('invalid_scores', `OpenAI returned a missing or invalid ${label} score.`);
     }
     const score = Number(value);
     if (!Number.isFinite(score) || score < 0 || score > 100) {
-      const error = new Error(`OpenAI returned an invalid ${label} score.`);
-      error.code = 'OPENAI_INVALID_RESPONSE';
-      throw error;
+      throw invalidResponse('invalid_scores', `OpenAI returned an invalid ${label} score.`);
     }
     return Math.round(score);
   };
@@ -114,7 +120,10 @@ Analyze the resume against the job description and return ONLY valid JSON (no ma
 - All evidence must be explicitly supported by the CV. Do not invent experience, achievements, employers, qualifications, or facts about the candidate. Use empty arrays when appropriate and keep the assessment focused on the job description.
 `.trim();
 
-  const response = await client.chat.completions.create({
+  if (!Number.isInteger(MAX_COMPLETION_TOKENS) || MAX_COMPLETION_TOKENS < 1 || MAX_COMPLETION_TOKENS > 16000) {
+    throw new Error('OPENAI_MAX_COMPLETION_TOKENS must be an integer between 1 and 16000.');
+  }
+  let request = {
     model: process.env.OPENAI_MODEL || 'gpt-6-luna',
     messages: [
       { role: 'system', content: systemPrompt },
@@ -122,10 +131,51 @@ Analyze the resume against the job description and return ONLY valid JSON (no ma
     ],
     max_completion_tokens: MAX_COMPLETION_TOKENS,
     response_format: { type: 'json_object' },
-  });
-
-  const result = parseScoringResponse(response);
-  const quantitativeAnalysis = normaliseQuantitativeAnalysis(result.quantitativeAnalysis);
+  };
+  let result;
+  let quantitativeAnalysis;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let response;
+      try {
+        response = await client.chat.completions.create(request, { signal: controller.signal });
+        result = parseScoringResponse(response);
+        quantitativeAnalysis = normaliseQuantitativeAnalysis(result.quantitativeAnalysis);
+        break;
+      } catch (error) {
+        if (controller.signal.aborted) throw new Error('OpenAI screening timed out. Please retry with fewer files.');
+        const willRetry = attempt === 0 && error.code === 'OPENAI_INVALID_RESPONSE' && error.reason !== 'refused';
+        if (error.code === 'OPENAI_INVALID_RESPONSE') {
+          const choice = response?.choices?.[0];
+          const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+          console.warn('[openai screening] invalid response', JSON.stringify({
+            attempt: attempt + 1,
+            reason: error.reason,
+            willRetry,
+            finishReason: ['stop', 'length', 'content_filter', 'tool_calls', 'function_call'].includes(choice?.finish_reason) ? choice.finish_reason : 'unknown',
+            contentCharacters: typeof choice?.message?.content === 'string' ? choice.message.content.length : 0,
+            maxCompletionTokens: request.max_completion_tokens,
+            promptTokens: tokenCount(response?.usage?.prompt_tokens),
+            completionTokens: tokenCount(response?.usage?.completion_tokens),
+            reasoningTokens: tokenCount(response?.usage?.completion_tokens_details?.reasoning_tokens),
+          }));
+        }
+        if (!willRetry) throw error;
+        request = {
+          ...request,
+          max_completion_tokens: error.reason === 'truncated' ? Math.min(MAX_COMPLETION_TOKENS * 2, 16000) : MAX_COMPLETION_TOKENS,
+          messages: [
+            { role: 'system', content: `${systemPrompt}\nThe previous attempt did not produce a valid complete assessment. Return a fresh, concise JSON object with all required fields, including quantitativeAnalysis.requirements, roleFit and experience as numbers from 0 to 100. Do not omit important job requirements or invent evidence to fill fields.` },
+            { role: 'user', content: userPrompt },
+          ],
+        };
+      }
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
 
   // Normalise to ensure all required fields exist.
   return {

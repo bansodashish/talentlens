@@ -11,6 +11,31 @@
 
 ---
 
+## Empty or Invalid AI Screening Responses
+
+An empty AI response does not indicate a duplicate-resume restriction. Each upload creates a fresh screening request. Do not reset the database or flush PM2 logs to address this error.
+
+After deploying the updated backend, run these commands on the VPS as the `talentlens` user, then upload one readable CV in OpenAI mode:
+
+```bash
+pm2 restart talentlenses --update-env
+pm2 logs talentlenses --lines 0
+```
+
+Look for `[openai screening] invalid response`. This diagnostic includes the attempt number, failure reason, finish reason, output budget, token counts, response character count, and whether another attempt will run. It does not include CV text, prompts, assessment content, or API keys. Token counts are `null` when unavailable.
+
+- `reason: "truncated"`, `finishReason: "length"`: the API reported an output limit. The scorer retries once with twice the initial output budget, capped at 16,000 tokens. Reasoning tokens, when reported, help explain budget use even when visible content is empty.
+- `reason: "empty"`: no usable response text was returned without an explicit output-limit indication. This alone does not prove token exhaustion.
+- `reason: "invalid_json"` or `"invalid_scores"`: the response did not satisfy the assessment format. One fresh assessment attempt is made.
+- `reason: "refused"`: the API declined the assessment; it is not retried.
+- `willRetry: false`: no further assessment-generation attempt will be made. No local keyword assessment is substituted.
+
+`OPENAI_MAX_COMPLETION_TOKENS` controls the initial output budget (default 2600, integer range 1-16000). Increase it only after checking the diagnostics and the configured model's limits; a larger budget can increase cost and latency. Both assessment attempts share `OPENAI_TIMEOUT_MS` (default 120000). SDK retries for transient transport/API errors are separate from the single invalid-assessment retry.
+
+Existing failed screenings are not automatically retried after restart. Upload again to create a new screening. Share only the diagnostic lines, not full logs containing email verification or password-reset links. Mocked regression tests validate recovery, but a fresh VPS screening is required to confirm the production cause and outcome.
+
+---
+
 ## Incident: PM2 `errored` Loop (Resolved — 2026-07-08)
 
 ### Symptoms

@@ -16,6 +16,7 @@ test('new screenings use the selected job title while retaining filename-based n
   let router;
   let aiArguments;
   let invalidAiResponse = false;
+  let invalidReason;
   try {
     Module._load = function (request, parent, ...args) {
       if (request === '../db' && parent.filename.endsWith('/routes/screen.js')) return db;
@@ -23,7 +24,7 @@ test('new screenings use the selected job title while retaining filename-based n
       if (request === '../services/cvParser' && parent.filename.endsWith('/routes/screen.js')) return { parseCV: async () => 'Jane Doe\nSupply Chain Analyst with reporting experience and excellent communication.' };
       if (request === '../services/openaiScorer' && parent.filename.endsWith('/routes/screen.js')) return { scoreWithOpenAI: async (...args) => {
         aiArguments = args;
-        if (invalidAiResponse) throw Object.assign(new Error('OpenAI returned an invalid scoring response.'), { code: 'OPENAI_INVALID_RESPONSE' });
+        if (invalidAiResponse) throw Object.assign(new Error('OpenAI returned an invalid scoring response.'), { code: 'OPENAI_INVALID_RESPONSE', reason: invalidReason });
         return { details: { skills: 0.5, title: 0.5, experience: 0.5 }, assessment: { requirements: [], reasons: [], useCases: [], interviewQuestions: [] } };
       } };
       return originalLoad.call(this, request, parent, ...args);
@@ -94,20 +95,47 @@ test('new screenings use the selected job title while retaining filename-based n
     assert.equal(aiArguments[2], null);
     assert.equal(aiArguments[3], 'Payroll Clerk');
 
-    invalidAiResponse = true;
-    const invalidUpload = await invoke('post', '/resume', {
-      body: { job_id: 1, job_title: 'Payroll Clerk', job_description: 'Requires reporting and Excel.', mode: 'openai' },
+    const repeatedUpload = await invoke('post', '/resume', {
+      body: { job_id: 1, job_title: 'Wrong title', job_description: 'Requires reporting and Excel.', mode: 'openai' },
       files: [{ path: '/nonexistent-test-upload', originalname: 'CV Jane-Doe.txt' }],
     });
-    let invalidRow;
+    assert.equal(repeatedUpload.statusCode, 202);
+    assert.notEqual(repeatedUpload.body.batchId, aiUpload.body.batchId);
+    let repeatedRow;
     for (let attempt = 0; attempt < 50; attempt++) {
       await new Promise(resolve => setImmediate(resolve));
-      invalidRow = db.prepare('SELECT * FROM screenings WHERE batch_id = ?').get(invalidUpload.body.batchId);
-      if (invalidRow.status !== 'pending') break;
+      repeatedRow = db.prepare('SELECT * FROM screenings WHERE batch_id = ?').get(repeatedUpload.body.batchId);
+      if (repeatedRow.status !== 'pending') break;
     }
-    assert.equal(invalidRow.status, 'failed');
-    assert.match(invalidRow.error_message, /invalid.*retry/i);
-    assert.equal(invalidRow.raw_json, null);
+    assert.equal(repeatedRow.status, 'completed');
+    assert.equal(repeatedRow.resume_text, aiRow.resume_text);
+    assert.equal(repeatedRow.job_description, aiRow.job_description);
+    assert.equal(JSON.parse(repeatedRow.raw_json).provider, 'openai');
+
+    invalidAiResponse = true;
+    for (const [reason, expected] of [
+      [undefined, /invalid.*retry/i],
+      ['truncated', /output token limit/i],
+      ['empty', /empty/i],
+      ['invalid_json', /malformed JSON/i],
+      ['invalid_scores', /missing or invalid scores/i],
+      ['refused', /declined/i],
+    ]) {
+      invalidReason = reason;
+      const invalidUpload = await invoke('post', '/resume', {
+        body: { job_id: 1, job_title: 'Payroll Clerk', job_description: 'Requires reporting and Excel.', mode: 'openai' },
+        files: [{ path: '/nonexistent-test-upload', originalname: 'CV Jane-Doe.txt' }],
+      });
+      let invalidRow;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        await new Promise(resolve => setImmediate(resolve));
+        invalidRow = db.prepare('SELECT * FROM screenings WHERE batch_id = ?').get(invalidUpload.body.batchId);
+        if (invalidRow.status !== 'pending') break;
+      }
+      assert.equal(invalidRow.status, 'failed');
+      assert.match(invalidRow.error_message, expected);
+      assert.equal(invalidRow.raw_json, null);
+    }
   } finally {
     if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = previousKey;
