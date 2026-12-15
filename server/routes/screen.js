@@ -233,7 +233,16 @@ async function processScreeningsBackground({ batchId, mode, jobDescription, jobT
 
       let error = rawMsg;
       if (mode === 'openai' && err.code === 'OPENAI_INVALID_RESPONSE') {
-        error = 'OpenAI returned an invalid screening response. Please retry the screening.';
+        const responseErrors = {
+          truncated: 'OpenAI reached the output token limit before completing the assessment. Please retry or ask an administrator to review OPENAI_MAX_COMPLETION_TOKENS.',
+          empty: 'OpenAI returned an empty assessment. Please retry the screening.',
+          invalid_json: 'OpenAI returned malformed JSON instead of a complete assessment. Please retry the screening.',
+          invalid_scores: 'OpenAI returned missing or invalid scores. Please retry the screening.',
+          refused: 'OpenAI declined to generate this assessment. No screening result was created.',
+        };
+        error = Object.hasOwn(responseErrors, err.reason)
+          ? responseErrors[err.reason]
+          : 'OpenAI returned an invalid screening response. Please retry the screening.';
       } else if (mode === 'openai' && /401|incorrect api key|invalid api key|authentication/i.test(rawMsg)) {
         error = 'OpenAI authentication failed. Check OPENAI_API_KEY in server/.env and restart the API.';
       } else if (mode === 'openai' && /timed out|timeout|ECONNRESET|ETIMEDOUT/i.test(rawMsg)) {

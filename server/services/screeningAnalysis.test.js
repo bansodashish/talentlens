@@ -2,7 +2,120 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('node:module');
 const { composeHRSummary } = require('./screeningSummary');
-const { scoreWithOpenAI } = require('./openaiScorer');
+const { scoreWithOpenAI, parseScoringResponse, normaliseQuantitativeAnalysis } = require('./openaiScorer');
+
+test('classifies incomplete and refused AI responses before parsing JSON', () => {
+  for (const content of ['', '{}', '{"summary":']) {
+    assert.throws(() => parseScoringResponse({ choices: [{ finish_reason: 'length', message: { content } }] }),
+      error => error.code === 'OPENAI_INVALID_RESPONSE' && error.reason === 'truncated');
+  }
+  assert.throws(() => parseScoringResponse({ choices: [{ message: { refusal: 'Private refusal text', content: '' } }] }),
+    error => error.reason === 'refused' && !error.message.includes('Private'));
+  for (const content of ['null', '[]', '"text"', '{broken']) {
+    assert.throws(() => parseScoringResponse({ choices: [{ message: { content } }] }),
+      error => error.code === 'OPENAI_INVALID_RESPONSE');
+  }
+  assert.deepEqual(parseScoringResponse({ choices: [{ message: { content: '{"summary":"Valid JSON"}' } }] }), { summary: 'Valid JSON' });
+});
+
+test('does not coerce booleans or arrays into AI assessment scores', () => {
+  for (const requirements of [false, [], ' ', null, undefined, 101]) {
+    assert.throws(() => normaliseQuantitativeAnalysis({ requirements, roleFit: 80, experience: 70 }),
+      error => error.code === 'OPENAI_INVALID_RESPONSE' && error.reason === 'invalid_scores');
+  }
+});
+
+test('retries invalid AI output once without carrying partial candidate assessments forward', async () => {
+  const valid = { summary: 'Payroll evidence is present.', strengths: [], gaps: [], assessment: {}, quantitativeAnalysis: { requirements: 80, roleFit: 75, experience: 70 } };
+  const complete = { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(valid) } }] };
+  const truncated = { choices: [{ finish_reason: 'length', message: { content: '{"summary":"PRIVATE PARTIAL OUTPUT' } }] };
+  let responses;
+  let requests;
+  const originalLoad = Module._load;
+  class FakeOpenAI {
+    constructor() {
+      this.chat = { completions: { create: async options => {
+        requests.push(options);
+        const response = responses.shift();
+        if (response instanceof Error) throw response;
+        return response;
+      } } };
+    }
+  }
+  Module._load = function (name, ...args) {
+    return name === 'openai' ? { OpenAI: FakeOpenAI } : originalLoad.call(this, name, ...args);
+  };
+  try {
+    for (const first of [truncated, { choices: [{ message: { content: '{}' } }] }, { choices: [{ message: { content: '{bad' } }] }]) {
+      responses = [first, complete];
+      requests = [];
+      const result = await scoreWithOpenAI('Payroll experience', 'Payroll role');
+      assert.equal(result.details.skills, 0.8);
+      assert.equal(requests.length, 2);
+      assert.doesNotMatch(JSON.stringify(requests[1]), /PRIVATE PARTIAL OUTPUT/);
+      if (first === truncated) assert.ok(requests[1].max_completion_tokens > requests[0].max_completion_tokens);
+    }
+    responses = [truncated, truncated, complete];
+    requests = [];
+    await assert.rejects(() => scoreWithOpenAI('Payroll experience', 'Payroll role'), error => error.reason === 'truncated');
+    assert.equal(requests.length, 2);
+    responses = [{ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }, complete];
+    requests = [];
+    await assert.rejects(() => scoreWithOpenAI('Payroll experience', 'Payroll role'), error => error.reason === 'refused');
+    assert.equal(requests.length, 1);
+    responses = [Object.assign(new Error('Authentication failed'), { status: 401 }), complete];
+    requests = [];
+    await assert.rejects(() => scoreWithOpenAI('Payroll experience', 'Payroll role'), /Authentication failed/);
+    assert.equal(requests.length, 1);
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
+test('logs safe diagnostics for empty AI responses on both attempts', async () => {
+  const originalLoad = Module._load;
+  const originalWarn = console.warn;
+  const logs = [];
+  let finishReason = 'length';
+  class FakeOpenAI {
+    constructor() {
+      this.chat = { completions: { create: async () => ({
+        choices: [{ finish_reason: finishReason, message: { content: '', privateField: 'PRIVATE RESPONSE' } }],
+        usage: { prompt_tokens: 900, completion_tokens: 2600, completion_tokens_details: { reasoning_tokens: 2600 }, privateField: 'PRIVATE USAGE' },
+      }) } };
+    }
+  }
+  Module._load = function (name, ...args) {
+    return name === 'openai' ? { OpenAI: FakeOpenAI } : originalLoad.call(this, name, ...args);
+  };
+  console.warn = (...args) => logs.push(args);
+  try {
+    for (const reason of ['length', 'stop']) {
+      finishReason = reason;
+      logs.length = 0;
+      await assert.rejects(() => scoreWithOpenAI('PRIVATE CV', 'PRIVATE JD'),
+        error => error.reason === (reason === 'length' ? 'truncated' : 'empty'));
+      assert.equal(logs.length, 2);
+      for (const [index, [prefix, serialized]] of logs.entries()) {
+        assert.equal(prefix, '[openai screening] invalid response');
+        const diagnostic = JSON.parse(serialized);
+        assert.equal(diagnostic.attempt, index + 1);
+        assert.equal(diagnostic.willRetry, index === 0);
+        assert.equal(diagnostic.finishReason, reason);
+        assert.equal(diagnostic.reason, reason === 'length' ? 'truncated' : 'empty');
+        assert.equal(diagnostic.contentCharacters, 0);
+        assert.equal(diagnostic.promptTokens, 900);
+        assert.equal(diagnostic.completionTokens, 2600);
+        assert.equal(diagnostic.reasoningTokens, 2600);
+        assert.ok(diagnostic.maxCompletionTokens > 0);
+      }
+      assert.doesNotMatch(JSON.stringify(logs), /PRIVATE/);
+    }
+  } finally {
+    Module._load = originalLoad;
+    console.warn = originalWarn;
+  }
+});
 
 test('preserves detailed saved assessment prose without adding keyword lists', () => {
   const summary = 'The candidate built Kubernetes platforms. Demonstrated strengths include leading a production migration. Areas to clarify include the scale of their responsibilities.';
