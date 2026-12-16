@@ -2,12 +2,42 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 
 const FEATURES = [
-  { icon: '🔎', title: 'LinkedIn Search',         blurb: "Source candidates worldwide with one-click LinkedIn searches via Apify's harvestapi actor." },
-  { icon: '⚡', title: 'Resume Screening',         blurb: 'Score every CV against your job description instantly with local matching. Get Strong-Hire, Consider, or Reject recommendations.' },
-  { icon: '⚡', title: 'Local Scoring',           blurb: 'Prefer to stay offline? A built-in keyword scorer ranks CVs instantly with zero API calls.' },
-  { icon: '👥', title: 'Candidate CRM',           blurb: 'A clean pipeline for every candidate - statuses, HR notes that auto-save, filters and side-panel profiles.' },
-  { icon: '📊', title: 'Analytics & Reports',     blurb: 'Track sourcing velocity, email-found rates, score trends and recommendation breakdowns at a glance.' },
-  { icon: '⬇',  title: 'Export to CSV / Excel',   blurb: 'Hand-off shortlists to hiring managers in seconds. Bulk export filtered candidates or selected rows.' },
+  {
+    icon: '🔎',
+    image: '/cards/linkedin-search.svg',
+    title: 'LinkedIn Search',
+    blurb: "Source candidates worldwide with one-click LinkedIn searches via Apify's harvestapi actor.",
+  },
+  {
+    icon: '⚡',
+    image: '/cards/resume-screening.svg',
+    title: 'Resume Screening',
+    blurb: 'Score every CV against your job description instantly with local matching. Get Strong-Hire, Consider, or Reject recommendations.',
+  },
+  {
+    icon: '⚡',
+    image: '/cards/local-scoring.svg',
+    title: 'Local Scoring',
+    blurb: 'Prefer to stay offline? A built-in keyword scorer ranks CVs instantly with zero API calls.',
+  },
+  {
+    icon: '👥',
+    image: '/cards/candidate-crm.svg',
+    title: 'Candidate CRM',
+    blurb: 'A clean pipeline for every candidate - statuses, HR notes that auto-save, filters and side-panel profiles.',
+  },
+  {
+    icon: '📊',
+    image: '/cards/analytics-reports.svg',
+    title: 'Analytics & Reports',
+    blurb: 'Track sourcing velocity, email-found rates, score trends and recommendation breakdowns at a glance.',
+  },
+  {
+    icon: '⬇',
+    image: '/cards/export-csv-excel.svg',
+    title: 'Export to CSV / Excel',
+    blurb: 'Hand-off shortlists to hiring managers in seconds. Bulk export filtered candidates or selected rows.',
+  },
 ];
 
 const PLANS = [
@@ -78,7 +108,18 @@ export default function Landing() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {FEATURES.map(f => (
               <div key={f.title} className="card p-6 hover:shadow-soft transition-shadow">
-                <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 text-2xl flex items-center justify-center mb-4">{f.icon}</div>
+                <div className="mb-4 h-40 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-50 border border-blue-100/70 flex items-center justify-center overflow-hidden">
+                  {f.image ? (
+                    <img
+                      src={f.image}
+                      alt={f.title}
+                      className="w-full h-full object-contain p-2"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-xl bg-blue-100 text-blue-600 text-2xl flex items-center justify-center">{f.icon}</div>
+                  )}
+                </div>
                 <h3 className="font-display font-semibold text-lg text-slate-800 mb-1.5">{f.title}</h3>
                 <p className="text-sm text-slate-600 leading-relaxed">{f.blurb}</p>
               </div>
