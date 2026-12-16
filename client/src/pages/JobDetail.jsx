@@ -112,10 +112,6 @@ export default function JobDetail() {
               </div>
             )}
             <div className="flex justify-between">
-              <span className="text-slate-500">Department</span>
-              <span className="font-medium text-slate-700">{job?.department}</span>
-            </div>
-            <div className="flex justify-between">
               <span className="text-slate-500">Posted</span>
               <span className="font-medium text-slate-700">{job?.created_at ? new Date(job.created_at).toLocaleDateString() : '—'}</span>
             </div>
