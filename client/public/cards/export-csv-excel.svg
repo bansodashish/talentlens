@@ -1,0 +1,27 @@
+<svg width="320" height="180" viewBox="0 0 320 180" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="20" y1="20" x2="300" y2="160" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E8FAF0"/>
+      <stop offset="1" stop-color="#F3FDFA"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="296" height="156" rx="26" fill="url(#bg)"/>
+  <rect x="66" y="44" width="90" height="96" rx="10" fill="#fff" stroke="#C8F0D8"/>
+  <path d="M128 44V62H146" fill="#E8F7EF"/>
+  <path d="M128 44V62H146" stroke="#C8F0D8"/>
+  <rect x="82" y="75" width="58" height="7" rx="3.5" fill="#7FD2A2"/>
+  <rect x="82" y="88" width="46" height="7" rx="3.5" fill="#A3E5BF"/>
+  <rect x="82" y="101" width="50" height="7" rx="3.5" fill="#A3E5BF"/>
+  <rect x="52" y="60" width="42" height="36" rx="8" fill="#18A64A"/>
+  <text x="73" y="84" text-anchor="middle" fill="#fff" font-size="18" font-family="Arial" font-weight="700">X</text>
+  <rect x="168" y="50" width="96" height="102" rx="10" fill="#fff" stroke="#D6DFFF"/>
+  <path d="M236 50V69H255" fill="#EEF2FF"/>
+  <path d="M236 50V69H255" stroke="#D6DFFF"/>
+  <rect x="186" y="86" width="60" height="26" rx="8" fill="#6157E8"/>
+  <text x="216" y="104" text-anchor="middle" fill="#fff" font-size="16" font-family="Arial" font-weight="700">CSV</text>
+  <rect x="186" y="121" width="50" height="7" rx="3.5" fill="#CAD3FF"/>
+  <rect x="186" y="133" width="40" height="7" rx="3.5" fill="#DFE5FF"/>
+  <circle cx="158" cy="130" r="20" fill="#3E7BFF"/>
+  <path d="M158 120V138" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+  <path d="M150 132L158 140L166 132" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
